@@ -23,8 +23,7 @@ jobs:
         with:
           node-version: 24
       - name: Check npm version
-        run: |
-          node -e 'const [major, minor] = require("child_process").execSync("npm --version").toString().trim().split(".").map(Number); if (major < 11 || (major === 11 && minor < 5)) { console.error("npm 11.5+ is required for OIDC publishing"); process.exit(1); }'
+        run: node .github/scripts/check-npm-version.mjs
       - run: npm ci
       - id: check
         name: Check whether this version is already published
