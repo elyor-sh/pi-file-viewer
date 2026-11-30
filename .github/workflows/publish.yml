@@ -22,8 +22,9 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: 24
-      - name: Install npm with trusted publishing support
-        run: npm install --global npm@^11.15.0
+      - name: Check npm version
+        run: |
+          node -e 'const [major, minor] = require("child_process").execSync("npm --version").toString().trim().split(".").map(Number); if (major < 11 || (major === 11 && minor < 5)) { console.error("npm 11.5+ is required for OIDC publishing"); process.exit(1); }'
       - run: npm ci
       - id: check
         name: Check whether this version is already published

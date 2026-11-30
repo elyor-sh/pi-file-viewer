@@ -55,7 +55,8 @@ package that already exists on the registry.
    no long-lived token is needed.
 4. Enable trusted publishing for CI. On npmjs.com open the package, then **Settings →
    Trusted publishing → GitHub Actions** and enter repository `elyor-sh/pi-file-viewer`
-   and workflow `publish.yml`. Or use the CLI (npm 11.15+):
+   and workflow `publish.yml`. The CLI equivalent needs npm 11.15+, the package to
+   exist, and account-level 2FA:
 
    ```bash
    npm trust github pi-file-viewer \
@@ -64,9 +65,9 @@ package that already exists on the registry.
      --allow-publish
    ```
 
-5. Subsequent releases: publish a GitHub release. `.github/workflows/publish.yml` installs
-   npm 11.15+, runs the checks, and publishes with OIDC and provenance. No `NPM_TOKEN`
-   secret is used once trusted publishing is configured.
+5. Subsequent releases: publish a GitHub release. `.github/workflows/publish.yml` runs
+   the checks and publishes with OIDC and provenance. The job requires npm 11.5+ (Node
+   24 ships it) and no `NPM_TOKEN` secret once trusted publishing is configured.
 
 The workflow keeps an optional `NPM_TOKEN` bootstrap path for the very first CI publish
 before a trusted publisher exists. If you use it, create an npm **Automation** token that is
