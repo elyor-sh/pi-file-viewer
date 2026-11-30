@@ -46,18 +46,35 @@ extension itself runs inside Pi, which loads TypeScript through jiti.
 
 ## Releasing
 
+The first publish is manual: npm only allows configuring a trusted publisher for a
+package that already exists on the registry.
+
 1. Bump `version` in `package.json` and add a `CHANGELOG.md` entry.
 2. Run `npm run typecheck && npm test` (the `prepublishOnly` script repeats both).
-3. Publish one of two ways:
-   - Locally: `npm login`, then `npm publish`.
-   - From CI: add an npm **Automation** token as the `NPM_TOKEN` repository secret, then
-     publish a GitHub release. `.github/workflows/publish.yml` runs the checks and
-     publishes with provenance.
-4. Verify: `npm view pi-file-viewer version` and `pi install npm:pi-file-viewer`.
-5. Tag the release if you published locally: `git tag vX.Y.Z && git push origin main --tags`.
+3. First release only: `npm login`, then `npm publish`. npm asks for your 2FA code;
+   no long-lived token is needed.
+4. Enable trusted publishing for CI. On npmjs.com open the package, then **Settings →
+   Trusted publishing → GitHub Actions** and enter repository `elyor-sh/pi-file-viewer`
+   and workflow `publish.yml`. Or use the CLI (npm 11.15+):
 
-The npm package name `pi-file-viewer` is unscoped; `publishConfig.access` is `public`.
-The `pi-package` keyword makes the package eligible for the Pi package gallery.
+   ```bash
+   npm trust github pi-file-viewer \
+     --repo elyor-sh/pi-file-viewer \
+     --file publish.yml \
+     --allow-publish
+   ```
+
+5. Subsequent releases: publish a GitHub release. `.github/workflows/publish.yml` installs
+   npm 11.15+, runs the checks, and publishes with OIDC and provenance. No `NPM_TOKEN`
+   secret is used once trusted publishing is configured.
+
+The workflow keeps an optional `NPM_TOKEN` bootstrap path for the very first CI publish
+before a trusted publisher exists. If you use it, create an npm **Automation** token that is
+scoped to `pi-file-viewer`, set a short expiry, store it as the `NPM_TOKEN` secret, and
+revoke it after configuring trusted publishing.
+
+Do not commit `.npmrc` or tokens. `publishConfig.access` is `public`; the `pi-package`
+keyword makes the package eligible for the Pi package gallery.
 
 ## License
 

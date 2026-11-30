@@ -22,9 +22,11 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: 24
-          registry-url: https://registry.npmjs.org
+      - name: Install npm with trusted publishing support
+        run: npm install --global npm@^11.15.0
       - run: npm ci
       - id: check
+        name: Check whether this version is already published
         run: |
           VERSION=$(node -p "require('./package.json').version")
           if npm view "pi-file-viewer@$VERSION" version >/dev/null 2>&1; then
@@ -32,7 +34,15 @@ jobs:
           else
             echo "published=false" >> "$GITHUB_OUTPUT"
           fi
-      - if: steps.check.outputs.published == 'false'
-        run: npm publish --provenance --access public
+      # Trusted Publishing uses OIDC and needs no long-lived token. NPM_TOKEN is
+      # only a bootstrap fallback for publishing a package before its trusted
+      # publisher exists; remove it once the package is configured on npmjs.com.
+      - name: Publish
+        if: steps.check.outputs.published == 'false'
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -n "${NPM_TOKEN}" ]; then
+            echo "//registry.npmjs.org/:_authToken=${NPM_TOKEN}" > .npmrc
+          fi
+          npm publish --provenance --access public
