@@ -1,6 +1,6 @@
 {
   "name": "pi-file-viewer",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Terminal file viewer for Pi: a syntax-highlighted sidebar reader with tabs, search, links, selection and live reload.",
   "keywords": [
     "pi-package",
@@ -47,5 +47,9 @@
   },
   "bugs": {
     "url": "https://github.com/elyor-sh/pi-file-viewer/issues"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*"
   }
 }

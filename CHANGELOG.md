@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.2.1]
+
+- Declare the Pi host packages (`@earendil-works/pi-coding-agent`, `@earendil-works/pi-tui`)
+  as `peerDependencies`; Pi provides them at runtime and managed installs do not pull copies.
+- Regenerate `package-lock.json` so its root package version matches `package.json`.
+
 ## [0.2.0]
 
 - Default layout is now a right-hand sidebar panel, like the Codex reader. `z` toggles
