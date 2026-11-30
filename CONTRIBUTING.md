@@ -51,8 +51,12 @@ package that already exists on the registry.
 
 1. Bump `version` in `package.json` and add a `CHANGELOG.md` entry.
 2. Run `npm run typecheck && npm test` (the `prepublishOnly` script repeats both).
-3. First release only: `npm login`, then `npm publish`. npm asks for your 2FA code;
-   no long-lived token is needed.
+3. Enable 2FA on your npm account (Account settings → Two-Factor Authentication). The
+   registry requires it for publishing and npm does not prompt without it. Then, for the
+   first release only: `npm login`, then `npm publish`, and enter the OTP when asked.
+   Known registry issue: granular tokens with "bypass 2FA" can still return 403
+   ([npm/cli#9268](https://github.com/npm/cli/issues/9268)), so enabling 2FA is the
+   reliable path.
 4. Enable trusted publishing for CI. On npmjs.com open the package, then **Settings →
    Trusted publishing → GitHub Actions** and enter repository `elyor-sh/pi-file-viewer`
    and workflow `publish.yml`. The CLI equivalent needs npm 11.15+, the package to
