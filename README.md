@@ -7,16 +7,7 @@ A terminal file viewer for [Pi](https://pi.dev): a syntax-highlighted reader tha
 right-hand sidebar panel, with tabs, search, link following, range selection and live
 reloads. It brings the Codex CLI sidebar reader experience to Pi extensions.
 
-```text
- chat ...                                                 │ index.ts  ×      src/index.ts
-                                                           │  1 import { Hono } from 'hono';
-                                                           │  2 import { getCookie } from 'hono/cookie';
-                                                           │  3
-                                                           │  4 const app = new Hono();
-                                                           │~
-                                                           │ ln 4, col 1 ----------------- 33%
-                                                           │ up/down read - / find - Tab open - v select
-```
+![pi-file-viewer: a right-hand sidebar file viewer next to the chat](https://raw.githubusercontent.com/elyor-sh/pi-file-viewer/main/docs/preview.png)
 
 Status: early (0.2.x). The UI and keybindings may still change between minor releases.
 
@@ -32,7 +23,7 @@ Pi 1.7.0 or newer (the extension uses the exported `highlightCode()` and
 pi install npm:pi-file-viewer
 
 # from GitHub, pinned to a release
-pi install git:github.com/elyor-sh/pi-file-viewer@v0.2.2
+pi install git:github.com/elyor-sh/pi-file-viewer@v0.2.3
 
 # from a local checkout
 pi install ./pi-file-viewer

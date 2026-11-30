@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.2.3]
+
+- Add a preview image to the README. No runtime changes.
+
 ## [0.2.2]
 
 - Add a GitHub Actions publish workflow that publishes with npm provenance.
