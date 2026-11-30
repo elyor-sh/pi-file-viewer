@@ -1,0 +1,51 @@
+{
+  "name": "pi-file-viewer",
+  "version": "0.2.0",
+  "description": "Terminal file viewer for Pi: a syntax-highlighted sidebar reader with tabs, search, links, selection and live reload.",
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "file-viewer",
+    "pager",
+    "tui",
+    "terminal",
+    "code-viewer",
+    "syntax-highlighting"
+  ],
+  "license": "MIT",
+  "type": "module",
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ]
+  },
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "prepublishOnly": "npm run typecheck && npm test"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "1.7.0",
+    "@earendil-works/pi-tui": "1.7.0",
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.0"
+  },
+  "files": [
+    "index.ts",
+    "src",
+    "README.md",
+    "RESEARCH.md",
+    "CONTRIBUTING.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "author": "elyor-sh",
+  "homepage": "https://github.com/elyor-sh/pi-file-viewer#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/elyor-sh/pi-file-viewer.git"
+  },
+  "bugs": {
+    "url": "https://github.com/elyor-sh/pi-file-viewer/issues"
+  }
+}

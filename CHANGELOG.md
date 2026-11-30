@@ -1,0 +1,15 @@
+# Changelog
+
+## [0.2.0]
+
+- Default layout is now a right-hand sidebar panel, like the Codex reader. `z` toggles
+  fullscreen, `/view --full` starts there, and `PI_FILE_VIEWER_LAYOUT` /
+  `PI_FILE_VIEWER_WIDTH` configure the panel.
+- Scroll position is preserved when switching layouts.
+- Narrow terminals fall back to fullscreen automatically.
+
+## [0.1.0]
+
+- Initial terminal file viewer: full-screen overlay, syntax highlighting, line numbers,
+  word wrap, search with match navigation, tabs, fuzzy picker, path/link opening,
+  range selection with clipboard copy, live reload and mouse support.

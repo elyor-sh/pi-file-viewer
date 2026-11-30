@@ -1,0 +1,163 @@
+# pi-file-viewer
+
+[![CI](https://github.com/elyor-sh/pi-file-viewer/actions/workflows/ci.yml/badge.svg)](https://github.com/elyor-sh/pi-file-viewer/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
+A terminal file viewer for [Pi](https://pi.dev): a syntax-highlighted reader that opens as a
+right-hand sidebar panel, with tabs, search, link following, range selection and live
+reloads. It brings the Codex CLI sidebar reader experience to Pi extensions.
+
+```text
+ chat ...                                                 │ index.ts  ×      src/index.ts
+                                                           │  1 import { Hono } from 'hono';
+                                                           │  2 import { getCookie } from 'hono/cookie';
+                                                           │  3
+                                                           │  4 const app = new Hono();
+                                                           │~
+                                                           │ ln 4, col 1 ----------------- 33%
+                                                           │ up/down read - / find - Tab open - v select
+```
+
+Status: early (0.2.x). The UI and keybindings may still change between minor releases.
+
+## Requirements
+
+Pi 1.7.0 or newer (the extension uses the exported `highlightCode()` and
+`copyToClipboard()` helpers). No runtime dependencies.
+
+## Install
+
+```bash
+# from GitHub
+pi install git:github.com/elyor-sh/pi-file-viewer
+
+# from a local checkout
+pi install ./pi-file-viewer
+
+# for a single run, without installing
+pi -e ./pi-file-viewer/index.ts
+```
+
+## Usage
+
+```text
+/view                    fuzzy file picker in the right sidebar
+/view src/app.ts         open a file
+/view src/app.ts:42      open at a line
+/view src/app.ts#L42     same thing
+/view src/               picker rooted at a directory
+/view --full [path]      open in fullscreen instead of the sidebar
+```
+
+`ctrl+shift+o` opens the picker without typing the command (terminals that cannot
+distinguish it from `ctrl+o` should use `/view`).
+
+## Layout
+
+The reader opens as a **full-height panel anchored to the right edge**, like the Codex
+sidebar: the conversation stays visible on the left, the file is on the right, and a
+divider marks the boundary.
+
+- `z` toggles between sidebar and fullscreen; the scroll position is preserved.
+- `/view --full` starts in fullscreen, `PI_FILE_VIEWER_LAYOUT=fullscreen` makes it the
+  default.
+- `PI_FILE_VIEWER_WIDTH` sets the panel width, for example `60%` or `90` columns.
+  The default is 55% of the terminal, never narrower than 40 columns.
+- Terminals narrower than 80 columns fall back to fullscreen automatically.
+
+Pi does not expose a split-pane layout API to extensions, so the sidebar is a right-anchored
+overlay. While it is open it owns the keyboard, and the conversation behind it is covered
+rather than reflowed to the remaining width. `z` or `q` returns to the chat.
+
+## What it does
+
+- **Syntax highlighting** matched to the active Pi theme (`highlightCode`).
+- **Line numbers**, word wrap (toggle with `w`), horizontal scrolling when wrap is off.
+- **Search** with live match painting, current-match highlight, and `n` / `N` navigation.
+- **Tabs** for every opened file, `x` closes one, `[` / `]` cycles, clicking a tab
+  activates it and clicking its `x` closes it.
+- **Follow paths under the cursor** with `Tab`: relative and absolute paths, `@/` aliases,
+  extension probing (`.ts`, `.tsx`, `.js`, ...), `index.*` directories, `:line:col` and
+  `#Lline`.
+- **Range selection** with `v`, then `y` copies through Pi's clipboard integration.
+- **Live reload** via directory watching (atomic saves included); the footer reports edits.
+- **Fuzzy picker** using `git ls-files` (tracked, untracked and `.gitignore` aware), with a
+  bounded directory walk when the project is not a git repository.
+- **Mouse support in fullscreen mode**: wheel scrolls, clicks select a tab or a line.
+
+## Keys
+
+| Key | Action |
+| --- | --- |
+| `up`/`down`, `k`/`j` | scroll one line |
+| `PgUp`/`PgDn`, `b`/`space` | scroll one page |
+| `ctrl+u` / `ctrl+d` | scroll half a page |
+| `g` / `G` (`Home`/`End`) | jump to top / bottom |
+| `left`/`right`, `h`/`l` | horizontal scroll (wrap off) |
+| `/`, `f3`, `ctrl+f` | search |
+| `n` / `N` | next / previous match (also in the search prompt) |
+| `Tab` | open the path under the cursor |
+| `v` | select mode |
+| `w` | toggle word wrap |
+| `z` | toggle sidebar / fullscreen |
+| `[` / `]` | previous / next tab |
+| `x` | close tab |
+| `r` | reload from disk |
+| `o` | file picker |
+| `?` | help |
+| `q`, `esc` | close the viewer |
+
+Select mode: arrows / `hjkl` move the cursor, `PgUp`/`PgDn` page, `0`/`$` go to line
+start/end, `w`/`b` move by word, `y` copies, `esc` cancels.
+
+Search prompt: type to filter, `enter` / `shift+enter` next/previous match, `up`/`down`
+move between matches, `ctrl+u` clears, `esc` closes the prompt (matches stay highlighted).
+
+Picker: type to fuzzy-filter, `up`/`down` (or `ctrl+p`/`ctrl+n`) move, `PgUp`/`PgDn` jump,
+`enter` opens, `esc` goes back.
+
+## Configuration
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `PI_FILE_VIEWER_LAYOUT` | `sidebar` | `sidebar` or `fullscreen`. |
+| `PI_FILE_VIEWER_WIDTH` | `55%` | Panel width (`60%` or `90` columns); sidebar only. |
+| `PI_FILE_VIEWER_MAX_BYTES` | `2097152` (2 MB) | Maximum bytes read from a file; larger files open truncated. |
+| `PI_FILE_VIEWER_MAX_LINES` | `20000` | Maximum displayed lines. |
+
+Files containing NUL bytes are reported as binary and are not opened. Lines wider than
+100,000 terminal cells are not wrapped, so a single minified line cannot stall rendering.
+
+## Design notes
+
+- `index.ts` registers `/view` and the shortcut, resolves the command argument, and runs the
+  overlay loop that reopens the component when `z` switches layouts.
+- `src/layout-mode.ts` holds the layout policy (sidebar width, narrow-terminal fallback,
+  `--full` parsing) as pure functions.
+- `src/layout.ts` owns the display-column coordinate system. Lines are tab-expanded once;
+  wrapping produces `Segment`s and a prefix index so any visual row maps to a source line
+  in O(log n). Highlighted ANSI text is sliced with `sliceByColumn`, so plain and styled
+  text always share columns.
+- `src/search.ts` reports matches in display columns, `src/links.ts` detects and resolves
+  paths, `src/files.ts` lists project files, `src/document.ts` loads and normalizes files.
+- `src/viewer.ts` is the component: state, input handling, painting and the tab strip. It
+  caches rendered lines per `(width, height, version)` and re-highlights lazily after theme
+  changes. Only the visible rows are painted.
+
+## Limitations
+
+- The sidebar covers the conversation behind it; Pi does not let extensions reflow the
+  transcript into the remaining columns.
+- No image previews and no side-by-side diff view (both exist in the Codex reader).
+- Markdown is displayed as line-numbered source, not rendered prose.
+- URLs are reported in the status line rather than opened in a browser.
+- Selection is keyboard driven; drag-selection is not implemented.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Run `npm run typecheck` and `npm test` before
+sending a pull request; both run in CI on Node 24 and 26.
+
+## License
+
+[MIT](LICENSE).
