@@ -28,8 +28,11 @@ Pi 1.7.0 or newer (the extension uses the exported `highlightCode()` and
 ## Install
 
 ```bash
-# from GitHub
-pi install git:github.com/elyor-sh/pi-file-viewer
+# from npm (recommended)
+pi install npm:pi-file-viewer
+
+# from GitHub, pinned to a release
+pi install git:github.com/elyor-sh/pi-file-viewer@v0.2.2
 
 # from a local checkout
 pi install ./pi-file-viewer
@@ -37,6 +40,7 @@ pi install ./pi-file-viewer
 # for a single run, without installing
 pi -e ./pi-file-viewer/index.ts
 ```
+
 
 ## Usage
 

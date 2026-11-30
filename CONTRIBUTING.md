@@ -47,9 +47,17 @@ extension itself runs inside Pi, which loads TypeScript through jiti.
 ## Releasing
 
 1. Bump `version` in `package.json` and add a `CHANGELOG.md` entry.
-2. Run `npm run typecheck && npm test`.
-3. `npm publish` (the `prepublishOnly` script runs both checks).
-4. Tag the release: `git tag vX.Y.Z && git push origin main --tags`.
+2. Run `npm run typecheck && npm test` (the `prepublishOnly` script repeats both).
+3. Publish one of two ways:
+   - Locally: `npm login`, then `npm publish`.
+   - From CI: add an npm **Automation** token as the `NPM_TOKEN` repository secret, then
+     publish a GitHub release. `.github/workflows/publish.yml` runs the checks and
+     publishes with provenance.
+4. Verify: `npm view pi-file-viewer version` and `pi install npm:pi-file-viewer`.
+5. Tag the release if you published locally: `git tag vX.Y.Z && git push origin main --tags`.
+
+The npm package name `pi-file-viewer` is unscoped; `publishConfig.access` is `public`.
+The `pi-package` keyword makes the package eligible for the Pi package gallery.
 
 ## License
 

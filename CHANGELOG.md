@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.2.2]
+
+- Add a GitHub Actions publish workflow that publishes with npm provenance.
+- Document npm installation and the release process.
+- Declare `publishConfig.access = "public"`.
+
 ## [0.2.1]
 
 - Declare the Pi host packages (`@earendil-works/pi-coding-agent`, `@earendil-works/pi-tui`)
