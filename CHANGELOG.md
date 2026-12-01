@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.3.0]
+
+- Replace the flat file picker with a collapsible folder tree (`←` / `→` to fold/unfold,
+  `Enter` or click to toggle folders and open files), switching to flat fuzzy search while
+  typing a query.
+- Mark modified, staged-new, untracked, renamed, and conflicted files (`M`, `A`, `?`, `R`,
+  `U`) as well as parent folders containing changes (`●`) using current `git status`.
+- Add a `Changed` / `All` filter toggle (`Tab` or `ctrl+g`), defaulting to `Changed` with
+  changed branches auto-expanded when working-tree changes are present.
+
 ## [0.2.3]
 
 - Add a preview image to the README. No runtime changes.
