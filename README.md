@@ -9,7 +9,7 @@ reloads. It brings the Codex CLI sidebar reader experience to Pi extensions.
 
 ![pi-file-viewer: a right-hand sidebar file viewer next to the chat](https://raw.githubusercontent.com/elyor-sh/pi-file-viewer/main/docs/preview.png)
 
-Status: early (0.2.x). The UI and keybindings may still change between minor releases.
+Status: early (0.3.x). The UI and keybindings may still change between minor releases.
 
 ## Requirements
 
@@ -23,7 +23,7 @@ Pi 1.7.0 or newer (the extension uses the exported `highlightCode()` and
 pi install npm:pi-file-viewer
 
 # from GitHub, pinned to a release
-pi install git:github.com/elyor-sh/pi-file-viewer@v0.2.3
+pi install git:github.com/elyor-sh/pi-file-viewer@v0.3.0
 
 # from a local checkout
 pi install ./pi-file-viewer
@@ -36,7 +36,7 @@ pi -e ./pi-file-viewer/index.ts
 ## Usage
 
 ```text
-/view                    fuzzy file picker in the right sidebar
+/view                    folder-tree & fuzzy picker in the right sidebar
 /view src/app.ts         open a file
 /view src/app.ts:42      open at a line
 /view src/app.ts#L42     same thing
@@ -76,9 +76,16 @@ rather than reflowed to the remaining width. `z` or `q` returns to the chat.
   `#Lline`.
 - **Range selection** with `v`, then `y` copies through Pi's clipboard integration.
 - **Live reload** via directory watching (atomic saves included); the footer reports edits.
-- **Folder-tree & fuzzy picker** using `git ls-files` and current `git status` markers
-  (`M`, `A`, `?`, `R`, `U` on files and `●` on folders), with a `Changed` / `All` filter
-  and a bounded directory walk fallback outside git repositories.
+- **Folder-tree & fuzzy picker** using `git ls-files` and current `git status`:
+  - Marks working-tree and staged changes on files (`M` modified, `A` staged new,
+    `?` untracked, `R` renamed, `U` conflicted) and flags parent folders containing
+    changes with `●`.
+  - Filter toggle between `Changed` (only modified/new files, auto-expanded) and `All`
+    (full project tree, folders collapsed by default). Opens in `Changed` when there are
+    uncommitted changes, or `All` when the repo is clean or outside git.
+  - Typing switches to flat fuzzy search across the active filter; clearing the query
+    returns to the folder tree.
+  - Falls back to a bounded directory walk when the project is not a git repository.
 - **Mouse support in fullscreen mode**: wheel scrolls, clicks select a tab or a line.
 
 ## Keys
