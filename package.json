@@ -1,6 +1,6 @@
 {
   "name": "pi-file-viewer",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "Terminal file viewer for Pi: a syntax-highlighted sidebar reader with tabs, search, links, selection and live reload.",
   "keywords": [
     "pi-package",
@@ -10,7 +10,10 @@
     "tui",
     "terminal",
     "code-viewer",
-    "syntax-highlighting"
+    "syntax-highlighting",
+    "pi-git-status",
+    "pi-file-git-status",
+    "pi-file-manager"
   ],
   "license": "MIT",
   "type": "module",

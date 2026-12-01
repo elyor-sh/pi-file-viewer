@@ -9,7 +9,7 @@ reloads. It brings the Codex CLI sidebar reader experience to Pi extensions.
 
 ![pi-file-viewer: a right-hand sidebar file viewer next to the chat](https://raw.githubusercontent.com/elyor-sh/pi-file-viewer/main/docs/preview.png)
 
-Status: early (0.3.x). The UI and keybindings may still change between minor releases.
+Status: early (0.4.x). The UI and keybindings may still change between minor releases.
 
 ## Requirements
 
@@ -23,7 +23,7 @@ Pi 1.7.0 or newer (the extension uses the exported `highlightCode()` and
 pi install npm:pi-file-viewer
 
 # from GitHub, pinned to a release
-pi install git:github.com/elyor-sh/pi-file-viewer@v0.3.1
+pi install git:github.com/elyor-sh/pi-file-viewer@v0.4.0
 
 # from a local checkout
 pi install ./pi-file-viewer
@@ -41,6 +41,7 @@ pi -e ./pi-file-viewer/index.ts
 /view src/app.ts:42      open at a line
 /view src/app.ts#L42     same thing
 /view src/               picker rooted at a directory
+/view --wt <branch>      open rooted at a matching git worktree
 /view --full [path]      open in fullscreen instead of the sidebar
 ```
 
@@ -74,7 +75,15 @@ rather than reflowed to the remaining width. `z` or `q` returns to the chat.
 - **Follow paths under the cursor** with `Tab`: relative and absolute paths, `@/` aliases,
   extension probing (`.ts`, `.tsx`, `.js`, ...), `index.*` directories, `:line:col` and
   `#Lline`.
-- **Range selection** with `v`, then `y` copies through Pi's clipboard integration.
+- **Git change gutter**: files with uncommitted changes show a green bar on added lines,
+  a yellow bar on modified lines and a red tick where lines were deleted (all vs `HEAD`),
+  plus `+added ~modified −deleted` counts in the status rule. Changed lines are tinted
+  (`d` toggles it), `c` / `C` jump between changes. The diff runs in the background with
+  `git diff -U0` and never delays opening a file.
+- **Cursor & selection**: arrows move a cursor (also in short files), `v` / `V` /
+  `shift`+arrows / mouse drag select, `y` copies through Pi's clipboard integration.
+- **Send code to the chat**: `a` appends `src/main.tsx#L42-L65` (selection or current line)
+  to Pi's chat input, `A` does the same and closes the viewer.
 - **Live reload** via directory watching (atomic saves included); the footer reports edits.
 - **Folder-tree & fuzzy picker** using `git ls-files` and current `git status`:
   - Marks working-tree and staged changes on files (`M` modified, `A` staged new,
@@ -86,40 +95,56 @@ rather than reflowed to the remaining width. `z` or `q` returns to the chat.
   - Typing switches to flat fuzzy search across the active filter; clearing the query
     returns to the folder tree.
   - Falls back to a bounded directory walk when the project is not a git repository.
-- **Mouse support in fullscreen mode**: wheel scrolls, clicks select a tab or a line.
+- **Git worktree switcher** (`ctrl+w` or `shift+tab` in the picker, `W` or `ctrl+w` in
+  the reader, or `/view --wt <name>`):
+  - Lists all active worktrees with branch/detached labels, relative paths, and
+    uncommitted change counts.
+  - Switching worktrees reloads the picker in that worktree while keeping open tabs
+    from other worktrees intact and disambiguated by worktree label.
+- **Mouse support in fullscreen mode**: wheel scrolls, clicks select a tab or place the
+  cursor, dragging selects (`shift`+click extends).
 
 ## Keys
 
 | Key | Action |
 | --- | --- |
 | `up`/`down`, `k`/`j` | scroll one line |
-| `PgUp`/`PgDn`, `b`/`space` | scroll one page |
-| `ctrl+u` / `ctrl+d` | scroll half a page |
+| `PgUp`/`PgDn`, `b`/`space` | page up / down |
+| `ctrl+u` / `ctrl+d` | half a page up / down |
 | `g` / `G` (`Home`/`End`) | jump to top / bottom |
-| `left`/`right`, `h`/`l` | horizontal scroll (wrap off) |
+| `0` / `$` | line start / end |
 | `/`, `f3`, `ctrl+f` | search |
 | `n` / `N` | next / previous match (also in the search prompt) |
 | `Tab` | open the path under the cursor |
-| `v` | select mode |
+| `v` / `V` | select characters / whole lines (or `shift`+arrows, or drag with the mouse in fullscreen) |
+| `y` | copy the selection, or the current line |
+| `a` | add a `path#L42-L65` reference for the selection (or current line) to the chat input |
+| `A` | same, then close the viewer to keep typing |
 | `w` | toggle word wrap |
 | `z` | toggle sidebar / fullscreen |
 | `[` / `]` | previous / next tab |
-| `x` | close tab |
+| `x` | close tab (closing the last one returns to the file list) |
+| `c` / `C` | next / previous git change |
+| `d` | toggle changed-line highlight |
 | `r` | reload from disk |
 | `o` | file picker |
+| `W`, `ctrl+w` | switch git worktree |
 | `?` | help |
-| `q`, `esc` | close the viewer |
+| `esc` | back to the file list with the current file selected (`enter` reopens it, `esc` again closes the viewer) |
+| `q`, `ctrl+c` | close the viewer |
 
-Select mode: arrows / `hjkl` move the cursor, `PgUp`/`PgDn` page, `0`/`$` go to line
-start/end, `w`/`b` move by word, `y` copies, `esc` cancels.
+Select mode: arrows / `hjkl` (or `shift`+arrows) extend the selection, `PgUp`/`PgDn` page,
+`0`/`$` go to line start/end, `w`/`b` move by word, `V` / `v` switch between line and
+character selection, `y` copies, `a` / `A` add a reference to the chat, `esc` cancels.
 
 Search prompt: type to filter, `enter` / `shift+enter` next/previous match, `up`/`down`
 move between matches, `ctrl+u` clears, `esc` closes the prompt (matches stay highlighted).
 
 Picker: navigate the folder tree with `up`/`down` (or `ctrl+p`/`ctrl+n`), `left`/`right`
 to collapse/expand folders, `Tab` (or `ctrl+g`) to toggle `Changed` / `All` files,
-`PgUp`/`PgDn` to jump, `enter` to toggle a folder or open a file, `esc` to go back.
-Type to switch to flat fuzzy filtering; clear the query to return to the tree.
+`ctrl+w` (or `shift+tab`) to open the git worktree switcher, `PgUp`/`PgDn` to jump,
+`enter` to toggle a folder or open a file, `esc` to close the viewer. Type to switch to flat fuzzy
+filtering; clear the query to return to the tree.
 
 ## Configuration
 
@@ -144,8 +169,9 @@ Files containing NUL bytes are reported as binary and are not opened. Lines wide
   in O(log n). Highlighted ANSI text is sliced with `sliceByColumn`, so plain and styled
   text always share columns.
 - `src/search.ts` reports matches in display columns, `src/links.ts` detects and resolves
-  paths, `src/files.ts` lists project files with current git status, `src/tree.ts` builds
-  and flattens the collapsible folder tree, `src/document.ts` loads and normalizes files.
+  paths, `src/files.ts` lists project files with current git status, `src/worktrees.ts`
+  discovers git worktrees and their change counts, `src/tree.ts` builds and flattens the
+  collapsible folder tree, `src/document.ts` loads and normalizes files.
 - `src/viewer.ts` is the component: state, input handling, painting and the tab strip. It
   caches rendered lines per `(width, height, version)` and re-highlights lazily after theme
   changes. Only the visible rows are painted.
