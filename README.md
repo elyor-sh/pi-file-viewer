@@ -23,7 +23,7 @@ Pi 1.7.0 or newer (the extension uses the exported `highlightCode()` and
 pi install npm:pi-file-viewer
 
 # from GitHub, pinned to a release
-pi install git:github.com/elyor-sh/pi-file-viewer@v0.3.0
+pi install git:github.com/elyor-sh/pi-file-viewer@v0.3.1
 
 # from a local checkout
 pi install ./pi-file-viewer

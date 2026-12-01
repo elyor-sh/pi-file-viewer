@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.3.1]
+
+- Document the folder-tree picker, git status badges, and `Changed` / `All` filter in
+  `README.md`, and update the pinned release example.
+
 ## [0.3.0]
 
 - Replace the flat file picker with a collapsible folder tree (`←` / `→` to fold/unfold,

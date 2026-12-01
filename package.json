@@ -1,6 +1,6 @@
 {
   "name": "pi-file-viewer",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Terminal file viewer for Pi: a syntax-highlighted sidebar reader with tabs, search, links, selection and live reload.",
   "keywords": [
     "pi-package",
