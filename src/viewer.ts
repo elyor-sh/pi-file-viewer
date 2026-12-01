@@ -24,6 +24,15 @@ import type { Theme } from "@earendil-works/pi-coding-agent";
 import { loadDocument, type DocumentData } from "./document.ts";
 import { listProjectFiles, type FileEntry, type GitFileStatus } from "./files.ts";
 import {
+	cachedWorktreeChanges,
+	countWorktreeChanges,
+	findCurrentWorktreeIndex,
+	formatWorktreePath,
+	listGitWorktrees,
+	worktreeLabel,
+	type GitWorktree,
+} from "./worktrees.ts";
+import {
 	buildFileTree,
 	collectChangedDirs,
 	filterChangedTree,
@@ -40,7 +49,9 @@ import {
 	sliceRawByColumns,
 	type Layout,
 } from "./layout.ts";
+import { loadLineChanges, type LineChangeKind, type LineChanges, type LineChangeStatusHint } from "./line-changes.ts";
 import { findLinks, linkAt, resolvePathToken } from "./links.ts";
+import { formatLineReference } from "./reference.ts";
 import { findMatches, nextMatchIndex, previousMatchIndex, type SearchMatch } from "./search.ts";
 import type { ViewerLayout } from "./layout-mode.ts";
 import { highlightCode } from "@earendil-works/pi-coding-agent";
@@ -49,12 +60,16 @@ const TAB_WIDTH = 4;
 const WHEEL_LINES = 3;
 
 const NORMAL_HINTS: ReadonlyArray<[string, string]> = [
-	["↑/↓", "read"],
-	["/", "find"],
-	["Tab", "open"],
+	["←↑↓→", "move"],
 	["v", "select"],
+	["y", "copy"],
+	["a", "→chat"],
+	["/", "find"],
+	["c", "change"],
+	["Tab", "open"],
 	["[ ]", "tabs"],
 	["z", "full"],
+	["esc", "files"],
 	["?", "keys"],
 	["q", "quit"],
 ];
@@ -62,28 +77,37 @@ const NORMAL_HINTS: ReadonlyArray<[string, string]> = [
 const SELECT_HINTS: ReadonlyArray<[string, string]> = [
 	["←↑↓→", "move"],
 	["y", "copy"],
+	["a", "→chat"],
+	["V", "lines"],
 	["esc", "cancel"],
 ];
 
 const HELP_LINES: ReadonlyArray<[string, string]> = [
-	["↑/↓, j/k", "scroll one line"],
-	["ctrl+d/ctrl+u", "scroll half page"],
-	["PgUp/PgDn", "scroll one page"],
-	["g / G", "jump to top / bottom"],
-	["←/→, h/l", "scroll horizontally (wrap off)"],
+	["↑↓←→, hjkl", "move the cursor"],
+	["0 / $", "line start / end"],
+	["ctrl+d/ctrl+u", "half page down / up"],
+	["PgUp/PgDn, b/space", "page up / down"],
+	["g / G", "top / bottom"],
 	["/ , f3, ctrl+f", "search the file"],
 	["n / N", "next / previous match"],
+	["c / C", "next / previous git change"],
+	["d", "toggle changed-line highlight"],
 	["Tab", "open path under cursor"],
-	["v", "select mode (range copy)"],
-	["y", "copy selection"],
+	["v / V, shift+arrows", "select characters / whole lines"],
+	["mouse drag", "select (fullscreen)"],
+	["y", "copy selection (or the current line)"],
+	["a", "add file#L42-L65 reference to the chat input"],
+	["A", "add the reference and close the viewer"],
 	["w", "toggle word wrap"],
 	["[ / ]", "previous / next tab"],
-	["x", "close tab"],
+	["x", "close tab (last one: back to the list)"],
 	["z", "toggle sidebar / fullscreen"],
 	["r", "reload from disk"],
 	["o", "open another file"],
+	["W, ctrl+w", "switch git worktree"],
 	["?", "toggle this help"],
-	["q, esc", "close the viewer"],
+	["esc", "back to the file list"],
+	["q, ctrl+c", "close the viewer"],
 ];
 
 interface PaintRange {
@@ -95,6 +119,8 @@ interface PaintRange {
 interface TabState {
 	doc: DocumentData;
 	relPath: string;
+	worktreeLabel?: string;
+	worktreeRoot?: string;
 	highlighted: string[] | null;
 	layout: Layout | null;
 	layoutWidth: number;
@@ -106,6 +132,8 @@ interface TabState {
 	wantColumn: number;
 	markLine: number | null;
 	markColumn: number;
+	/** Selection covers whole lines (V). */
+	linewise: boolean;
 	wrapped: boolean;
 	pendingScrollFraction?: number;
 	query: string;
@@ -113,12 +141,20 @@ interface TabState {
 	matchIndex: number;
 	watcher?: FSWatcher;
 	watchTimer?: NodeJS.Timeout;
+	/** Changed on disk while not visible; reloaded the next time it is shown. */
+	stale?: boolean;
+	reloadSeq?: number;
+	/** Git changes vs HEAD for the gutter; filled in asynchronously. */
+	changes?: LineChanges;
+	changesSeq?: number;
 }
 
 type PickerFilter = "changed" | "all";
 
 interface PickerState {
 	root: string;
+	worktrees: GitWorktree[];
+	currentWorktree?: GitWorktree;
 	entries: FileEntry[];
 	changedEntries: FileEntry[];
 	allTree: TreeDirNode;
@@ -130,23 +166,49 @@ interface PickerState {
 	query: string;
 	index: number;
 	top: number;
+	/** No entries yet; the listing is still running in the background. */
+	loading: boolean;
+	loadingSince: number;
+	/** The user picked Changed/All explicitly, so a late listing must not override it. */
+	filterChosen: boolean;
+	/** Absolute path to select once the listing arrives (the file the user came back from). */
+	focus?: string;
 }
+
+interface WorktreePickerState {
+	worktrees: GitWorktree[];
+	filtered: GitWorktree[];
+	query: string;
+	index: number;
+	top: number;
+	loading: boolean;
+	/** The user moved the selection, so a refreshed list keeps it instead of jumping to current. */
+	touched: boolean;
+}
+
+/** Delay before a "Loading…" placeholder appears, so fast listings never flash it. */
+const LOADING_HINT_DELAY_MS = 150;
 
 export type ViewerMode = "normal" | "select" | "find" | "help";
 
 export interface ViewerTabInit {
 	doc: DocumentData;
 	relPath: string;
+	worktreeLabel?: string;
+	worktreeRoot?: string;
 	line?: number;
 	column?: number;
 	wrapped?: boolean;
 	/** Fraction of the document that was scrolled past; restores position across layout changes. */
 	scrollFraction?: number;
+	changes?: LineChanges;
 }
 
 export interface ViewerSnapshot {
 	toggleLayout: true;
 	layout: ViewerLayout;
+	root: string;
+	worktrees?: GitWorktree[];
 	tabs: ViewerTabInit[];
 	active: number;
 }
@@ -155,8 +217,12 @@ export type ViewerResult = ViewerSnapshot | null;
 
 export interface ViewerPickerInit {
 	root: string;
-	entries: FileEntry[];
+	/** Omit to list files in the background while the picker is already interactive. */
+	entries?: FileEntry[];
+	worktrees?: GitWorktree[];
 	query?: string;
+	/** Absolute path of a file to preselect (and reveal) in the list. */
+	focus?: string;
 }
 
 export interface FileViewerOptions {
@@ -165,12 +231,23 @@ export interface FileViewerOptions {
 	keybindings: KeybindingsManager;
 	done: (result: ViewerResult) => void;
 	root: string;
+	worktrees?: GitWorktree[];
 	layout?: ViewerLayout;
 	active?: number;
 	tabs?: ViewerTabInit[];
 	picker?: ViewerPickerInit;
 	maxBytes?: number;
 	maxLines?: number;
+	loadFiles?: (root: string) => Promise<FileEntry[]>;
+	loadWorktrees?: (root: string) => Promise<GitWorktree[]>;
+	countWorktreeChanges?: (path: string, options?: { force?: boolean }) => Promise<number | undefined>;
+	loadLineChanges?: (absPath: string, lineCount: number, status?: LineChangeStatusHint) => Promise<LineChanges | undefined>;
+	/** Clipboard writer (defaults to Pi's copyToClipboard). */
+	copyText?: (text: string) => Promise<void>;
+	/** Directory chat references are relative to (Pi's cwd). */
+	referenceRoot?: string;
+	/** Receives `path#L1-L9` references for the chat input; `a` / `A` are disabled without it. */
+	onReference?: (reference: string) => void;
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -274,10 +351,42 @@ function applyPaint(text: string, width: number, ranges: readonly PaintRange[]):
 	return out;
 }
 
+type ThemeFg = Parameters<Theme["fg"]>[0];
+
+/** [rows, columns] for shift+arrow keys (start or extend a selection), else undefined. */
+function shiftArrowDelta(data: string): [number, number] | undefined {
+	if (matchesKey(data, "shift+up")) return [-1, 0];
+	if (matchesKey(data, "shift+down")) return [1, 0];
+	if (matchesKey(data, "shift+left")) return [0, -1];
+	if (matchesKey(data, "shift+right")) return [0, 1];
+	return undefined;
+}
+
+function changeColor(kind: LineChangeKind | undefined): ThemeFg {
+	if (kind === "added") return "toolDiffAdded";
+	if (kind === "modified") return "warning";
+	return "dim";
+}
+
+function sameChanges(a: LineChanges | undefined, b: LineChanges | undefined): boolean {
+	if (a === b) return true;
+	if (!a || !b) return false;
+	if (a.wholeFile !== b.wholeFile || a.added !== b.added || a.modified !== b.modified || a.deleted !== b.deleted) {
+		return false;
+	}
+	if (a.lines.size !== b.lines.size || a.deletions.size !== b.deletions.size) return false;
+	for (const [line, kind] of a.lines) if (b.lines.get(line) !== kind) return false;
+	for (const line of a.deletions) if (!b.deletions.has(line)) return false;
+	return true;
+}
+
 function tabLabel(tab: TabState, tabs: readonly TabState[]): string {
 	const name = basename(tab.doc.absPath) || tab.relPath;
-	const duplicates = tabs.filter((other) => (basename(other.doc.absPath) || other.relPath) === name).length;
-	if (duplicates <= 1) return name;
+	const duplicates = tabs.filter((other) => (basename(other.doc.absPath) || other.relPath) === name);
+	if (duplicates.length <= 1) return name;
+	if (tab.worktreeLabel && duplicates.some((other) => other.worktreeLabel && other.worktreeLabel !== tab.worktreeLabel)) {
+		return `${tab.worktreeLabel}:${name}`;
+	}
 	const parent = basename(dirname(tab.doc.absPath));
 	return parent ? `${parent}/${name}` : name;
 }
@@ -287,7 +396,28 @@ export class FileViewer implements Component {
 	private readonly getTheme: () => Theme;
 	private readonly keybindings: KeybindingsManager;
 	private readonly done: (result: ViewerResult) => void;
-	private readonly root: string;
+	private root: string;
+	private worktrees: GitWorktree[];
+	private readonly loadFiles: (root: string) => Promise<FileEntry[]>;
+	private readonly loadWorktrees: (root: string) => Promise<GitWorktree[]>;
+	private readonly countChanges: (path: string, options?: { force?: boolean }) => Promise<number | undefined>;
+	private readonly loadChanges: (
+		absPath: string,
+		lineCount: number,
+		status?: LineChangeStatusHint,
+	) => Promise<LineChanges | undefined>;
+	/** Tint changed lines (gutter markers are always shown). */
+	private diffTint = true;
+	private readonly copyText: (text: string) => Promise<void>;
+	private readonly referenceRoot: string;
+	private readonly onReference: ((reference: string) => void) | undefined;
+	/** Mouse-drag selection anchor (document coordinates). */
+	private dragAnchor: { line: number; column: number } | null = null;
+	private dragMoved = false;
+	/** Last listing per root: reopening or switching back to a worktree paints instantly. */
+	private readonly entriesCache = new Map<string, FileEntry[]>();
+	private worktreeSeq = 0;
+	private refreshScheduled = false;
 	private readonly maxBytes: number | undefined;
 	private readonly maxLines: number | undefined;
 
@@ -296,6 +426,7 @@ export class FileViewer implements Component {
 	private active = 0;
 	private mode: ViewerMode = "normal";
 	private picker: PickerState | null = null;
+	private worktreePicker: WorktreePickerState | null = null;
 	private helpScroll = 0;
 
 	private version = 0;
@@ -321,13 +452,26 @@ export class FileViewer implements Component {
 		this.keybindings = options.keybindings;
 		this.done = options.done;
 		this.root = options.root;
+		this.worktrees = options.worktrees ?? options.picker?.worktrees ?? [];
+		this.loadFiles = options.loadFiles ?? listProjectFiles;
+		this.loadWorktrees = options.loadWorktrees ?? listGitWorktrees;
+		this.countChanges = options.countWorktreeChanges ?? countWorktreeChanges;
+		this.loadChanges = options.loadLineChanges ?? loadLineChanges;
+		this.copyText = options.copyText ?? copyToClipboard;
+		this.referenceRoot = options.referenceRoot ?? options.root;
+		this.onReference = options.onReference;
 		this.layout = options.layout ?? "fullscreen";
 		this.maxBytes = options.maxBytes;
 		this.maxLines = options.maxLines;
 		this.tabs = (options.tabs ?? []).map((tab) => this.createTab(tab));
 		this.active = clamp(options.active ?? 0, 0, Math.max(0, this.tabs.length - 1));
 		if (options.picker) this.openPicker(options.picker);
-		for (const tab of this.tabs) this.watchTab(tab);
+		for (const tab of this.tabs) {
+			this.watchTab(tab);
+			if (!tab.changes) this.refreshChanges(tab);
+		}
+		// Worktree discovery is one cheap git call; run it in the background so opening never waits.
+		if (!options.worktrees && !options.picker?.worktrees) this.refreshWorktrees({ counts: false });
 	}
 
 	private get theme(): Theme {
@@ -340,6 +484,8 @@ export class FileViewer implements Component {
 		const tab: TabState = {
 			doc: init.doc,
 			relPath: init.relPath,
+			worktreeLabel: init.worktreeLabel,
+			worktreeRoot: init.worktreeRoot,
 			highlighted: null,
 			layout: null,
 			layoutWidth: 0,
@@ -351,8 +497,10 @@ export class FileViewer implements Component {
 			wantColumn: Math.max(0, (init.column ?? 1) - 1),
 			markLine: null,
 			markColumn: 0,
+			linewise: false,
 			wrapped: init.wrapped ?? true,
 			pendingScrollFraction: init.scrollFraction,
+			changes: init.changes,
 			query: "",
 			matches: [],
 			matchIndex: -1,
@@ -405,6 +553,16 @@ export class FileViewer implements Component {
 		this.tui.requestRender();
 	}
 
+	/** Coalesce bursts of background updates (git results, counts) into one render. */
+	private scheduleRefresh(): void {
+		if (this.refreshScheduled || this.disposed) return;
+		this.refreshScheduled = true;
+		setImmediate(() => {
+			this.refreshScheduled = false;
+			this.refresh();
+		});
+	}
+
 	// -------------------------------------------------------------- layout
 
 	private currentContentHeight(): number {
@@ -416,26 +574,25 @@ export class FileViewer implements Component {
 		return Math.max(0, layout.totalRows - this.currentContentHeight());
 	}
 
+	/**
+	 * Wheel scrolling: move the view. In normal mode the cursor is pulled along just enough
+	 * to stay visible; in select mode it stays put so the selection is not disturbed.
+	 */
 	private scrollBy(delta: number): void {
 		const tab = this.activeTab();
 		if (!tab) return;
 		const layout = this.ensureLayout(tab);
 		tab.topRow = clamp(tab.topRow + delta, 0, this.maxTopRow(tab));
-		const { line } = rowToLine(layout, tab.topRow);
-		tab.cursorLine = line;
-		tab.cursorColumn = 0;
-		tab.wantColumn = 0;
-		this.refresh();
-	}
-
-	private scrollToRow(row: number): void {
-		const tab = this.activeTab();
-		if (!tab) return;
-		tab.topRow = clamp(row, 0, this.maxTopRow(tab));
-		const { line } = rowToLine(this.ensureLayout(tab), tab.topRow);
-		tab.cursorLine = line;
-		tab.cursorColumn = 0;
-		tab.wantColumn = 0;
+		if (this.mode === "normal") {
+			const height = this.currentContentHeight();
+			const row = positionToRow(layout, tab.cursorLine, tab.cursorColumn);
+			const wanted = clamp(row, tab.topRow, tab.topRow + height - 1);
+			if (wanted !== row) {
+				const target = rowToLine(layout, Math.min(wanted, Math.max(0, layout.totalRows - 1)));
+				tab.cursorLine = target.line;
+				tab.cursorColumn = clampColumn(layout, target.line, tab.wantColumn);
+			}
+		}
 		this.refresh();
 	}
 
@@ -495,7 +652,7 @@ export class FileViewer implements Component {
 
 	// ----------------------------------------------------------- operations
 
-	async openPath(pathOrToken: string, line?: number, column?: number): Promise<void> {
+	async openPath(pathOrToken: string, line?: number, column?: number, status?: LineChangeStatusHint): Promise<void> {
 		const parsed = await resolvePathToken(pathOrToken, { baseDir: this.root, root: this.root });
 		const absolutePath = parsed?.path ?? resolve(this.root, pathOrToken);
 		const targetLine = line ?? parsed?.line;
@@ -516,12 +673,22 @@ export class FileViewer implements Component {
 			return;
 		}
 
-		const tab = this.createTab({ doc, relPath: this.relativePath(absolutePath), line: targetLine, column: targetColumn });
+		const wt = this.resolveCurrentWorktree();
+		const tab = this.createTab({
+			doc,
+			relPath: this.relativePath(absolutePath),
+			worktreeLabel: this.worktrees.length > 1 && wt ? worktreeLabel(wt) : undefined,
+			worktreeRoot: wt?.path ?? this.root,
+			line: targetLine,
+			column: targetColumn,
+		});
 		this.tabs.push(tab);
 		this.active = this.tabs.length - 1;
 		this.mode = "normal";
 		this.picker = null;
+		this.worktreePicker = null;
 		this.watchTab(tab);
+		this.refreshChanges(tab, status);
 		this.focusLine((targetLine ?? 1) - 1, (targetColumn ?? 1) - 1);
 		if (doc.truncated) this.setMessage(`Large file: showing a truncated view (${formatBytes(doc.size)})`, "info", 4000);
 	}
@@ -532,30 +699,112 @@ export class FileViewer implements Component {
 		return rel.split("\\").join("/");
 	}
 
+	private resolveCurrentWorktree(worktrees: readonly GitWorktree[] = this.worktrees, root = this.root): GitWorktree | undefined {
+		if (worktrees.length === 0) return undefined;
+		const idx = findCurrentWorktreeIndex(
+			worktrees.map((wt) => wt.path),
+			root,
+		);
+		if (idx >= 0) return worktrees[idx];
+		return worktrees.find((wt) => wt.isCurrent);
+	}
+
+	/**
+	 * Show the picker synchronously so keystrokes typed right after `o` or a worktree
+	 * switch land in its query. Without `init.entries` the last listing for the root (if
+	 * any) paints at once and a background listing refreshes it in place.
+	 */
 	private openPicker(init: ViewerPickerInit): void {
 		this.mode = "normal";
 		this.message = null;
+		this.worktreePicker = null;
+		if (init.worktrees) this.worktrees = init.worktrees;
 		this.lastContentHeight = Math.max(1, this.tui.terminal.rows - 3);
-		const changedEntries = init.entries.filter((entry) => entry.gitStatus !== undefined);
-		const allTree = buildFileTree(init.entries);
-		const changedTree = filterChangedTree(allTree);
-		const filter: PickerFilter = changedEntries.length > 0 ? "changed" : "all";
-		this.picker = {
+		const emptyTree = buildFileTree([]);
+		const picker: PickerState = {
 			root: init.root,
-			entries: init.entries,
-			changedEntries,
-			allTree,
-			changedTree,
-			filter,
+			worktrees: this.worktrees,
+			currentWorktree: this.resolveCurrentWorktree(this.worktrees, init.root),
+			entries: [],
+			changedEntries: [],
+			allTree: emptyTree,
+			changedTree: emptyTree,
+			filter: "all",
 			expandedAll: new Set<string>(),
-			expandedChanged: collectChangedDirs(changedTree),
+			expandedChanged: new Set<string>(),
 			rows: [],
 			query: init.query ?? "",
 			index: 0,
 			top: 0,
+			loading: true,
+			loadingSince: Date.now(),
+			filterChosen: false,
+			focus: init.focus,
 		};
-		this.refreshPicker(true);
+		this.picker = picker;
+
+		const known = init.entries ?? this.entriesCache.get(init.root);
+		if (init.entries) this.entriesCache.set(init.root, init.entries);
+		if (known) this.setPickerEntries(picker, known);
+		else this.refreshPicker(true);
+
+		if (!init.entries) {
+			if (!known) {
+				setTimeout(() => {
+					if (this.picker === picker && picker.loading) this.refresh();
+				}, LOADING_HINT_DELAY_MS + 10);
+			}
+			const root = init.root;
+			this.loadFiles(root).then(
+				(entries) => {
+					this.entriesCache.set(root, entries);
+					// Identity check: a newer picker (another worktree, reopened picker) wins.
+					if (this.disposed || this.picker !== picker) return;
+					this.setPickerEntries(picker, entries);
+					this.scheduleRefresh();
+				},
+				() => {
+					if (this.disposed || this.picker !== picker) return;
+					picker.loading = false;
+					this.setMessage("Could not list project files", "error");
+				},
+			);
+		}
 		this.refresh();
+	}
+
+	/** Apply a (re)listing while keeping the query, filter, folds and selected row. */
+	private setPickerEntries(picker: PickerState, entries: FileEntry[]): void {
+		const selected = picker.rows[picker.index]?.relPath;
+		const wasLoading = picker.loading;
+		const previousChangedDirs = collectChangedDirs(picker.changedTree);
+		picker.entries = entries;
+		picker.changedEntries = entries.filter((entry) => entry.gitStatus !== undefined);
+		picker.allTree = buildFileTree(entries);
+		picker.changedTree = filterChangedTree(picker.allTree);
+		const focusEntry = picker.focus ? entries.find((entry) => entry.absPath === picker.focus) : undefined;
+		if (wasLoading && !picker.filterChosen) {
+			// Coming back from a file: open the filter that contains it.
+			const wantsChanged = focusEntry ? focusEntry.gitStatus !== undefined : picker.changedEntries.length > 0;
+			picker.filter = wantsChanged ? "changed" : "all";
+		}
+		if (focusEntry) {
+			const parts = focusEntry.relPath.split("/");
+			for (let depth = 1; depth < parts.length; depth++) picker.expandedAll.add(parts.slice(0, depth).join("/"));
+			picker.focus = undefined;
+		}
+		// Auto-expand newly changed folders only, so folds the user closed stay closed.
+		for (const dir of collectChangedDirs(picker.changedTree)) {
+			if (!previousChangedDirs.has(dir)) picker.expandedChanged.add(dir);
+		}
+		picker.loading = false;
+		if (this.picker !== picker) return;
+		this.refreshPicker(wasLoading);
+		const target = focusEntry?.relPath ?? selected;
+		if (target) {
+			const index = picker.rows.findIndex((row) => row.relPath === target);
+			if (index >= 0) picker.index = index;
+		}
 	}
 
 	private pickerExpandedSet(picker: PickerState): Set<string> {
@@ -592,6 +841,7 @@ export class FileViewer implements Component {
 		if (!picker) return;
 		const currentRelPath = picker.rows[picker.index]?.relPath;
 		picker.filter = picker.filter === "changed" ? "all" : "changed";
+		picker.filterChosen = true;
 		this.refreshPicker(true);
 		if (currentRelPath) {
 			const matchIndex = picker.rows.findIndex((row) => row.relPath === currentRelPath);
@@ -660,7 +910,8 @@ export class FileViewer implements Component {
 			this.refresh();
 			return;
 		}
-		if (row.entry) await this.openPath(row.entry.absPath);
+		// Changed files carry their status, so the gutter diff skips one git call.
+		if (row.entry) await this.openPath(row.entry.absPath, undefined, undefined, row.entry.gitStatus);
 	}
 
 	private async closeTab(index: number): Promise<void> {
@@ -669,7 +920,10 @@ export class FileViewer implements Component {
 		this.disposeTab(tab);
 		this.tabs.splice(index, 1);
 		if (this.tabs.length === 0) {
-			this.finish();
+			// Closing the last file returns to the list; esc there (or q) closes the viewer.
+			this.active = 0;
+			this.mode = "normal";
+			this.showPicker();
 			return;
 		}
 		this.active = clamp(this.active >= index ? this.active - 1 : this.active, 0, this.tabs.length - 1);
@@ -690,6 +944,12 @@ export class FileViewer implements Component {
 				if (tab.watchTimer) clearTimeout(tab.watchTimer);
 				tab.watchTimer = setTimeout(() => {
 					tab.watchTimer = undefined;
+					// Agents rewrite files constantly in their worktrees: only the visible tab reloads
+					// (and repaints) right away; hidden tabs reload when they are shown again.
+					if (tab !== this.activeTab() || this.picker || this.worktreePicker || this.mode === "help") {
+						tab.stale = true;
+						return;
+					}
 					void this.reloadTab(tab, true);
 				}, 120);
 			});
@@ -707,7 +967,11 @@ export class FileViewer implements Component {
 	}
 
 	private async reloadTab(tab: TabState, automatic = false): Promise<void> {
+		const seq = (tab.reloadSeq ?? 0) + 1;
+		tab.reloadSeq = seq;
 		const doc = await loadDocument(tab.doc.absPath, { maxBytes: this.maxBytes, maxLines: this.maxLines, tabWidth: TAB_WIDTH });
+		// A newer reload started meanwhile, or the tab/viewer is gone: drop this result.
+		if (this.disposed || seq !== tab.reloadSeq || !this.tabs.includes(tab)) return;
 		if (doc.error || doc.binary) {
 			if (!automatic) this.setMessage(doc.error ?? "Binary file", "error");
 			return;
@@ -715,10 +979,14 @@ export class FileViewer implements Component {
 		const previous = tab.doc.plainLines.join("\n");
 		const next = doc.plainLines.join("\n");
 		if (previous === next && tab.doc.truncated === doc.truncated) {
-			if (!automatic) this.setMessage("File unchanged");
+			if (!automatic) {
+				this.refreshChanges(tab); // content same, but a commit may have changed the diff
+				this.setMessage("File unchanged");
+			}
 			return;
 		}
 		tab.doc = doc;
+		this.refreshChanges(tab);
 		tab.highlighted = null;
 		tab.layout = null;
 		tab.cursorLine = clamp(tab.cursorLine, 0, Math.max(0, doc.plainLines.length - 1));
@@ -737,23 +1005,67 @@ export class FileViewer implements Component {
 			this.setMessage("Nothing selected");
 			return;
 		}
+		this.endSelection(tab);
+		await this.copyWithMessage(text, `Copied ${text.length} characters`);
+	}
+
+	private async copyWithMessage(text: string, message: string): Promise<void> {
 		try {
-			await copyToClipboard(text);
-			this.mode = "normal";
-			tab.markLine = null;
-			this.setMessage(`Copied ${text.length} characters`);
+			await this.copyText(text);
+			this.setMessage(message);
 		} catch {
 			this.setMessage("Could not access the clipboard", "error", 3500);
 		}
+	}
+
+	private startSelection(tab: TabState, linewise: boolean): void {
+		this.mode = "select";
+		this.message = null; // a stale "Copied …" must not hide the selection size
+		tab.markLine = tab.cursorLine;
+		tab.markColumn = tab.cursorColumn;
+		tab.linewise = linewise;
+		this.refresh();
+	}
+
+	private endSelection(tab: TabState): void {
+		this.mode = "normal";
+		tab.markLine = null;
+		tab.linewise = false;
+		this.refresh();
+	}
+
+	/** Put `path#L3` (or `path#L3-L9` for a selection) into Pi's chat input. */
+	private addReference(tab: TabState, close: boolean): void {
+		if (!this.onReference) {
+			this.setMessage("Chat input is not available here", "error");
+			return;
+		}
+		let fromLine = tab.cursorLine;
+		let toLine = tab.cursorLine;
+		if (this.mode === "select" && tab.markLine !== null) {
+			const range = this.selectionRange(tab);
+			fromLine = range.fromLine;
+			toLine = range.toLine;
+			this.endSelection(tab);
+		}
+		const reference = formatLineReference(tab.doc.absPath, this.referenceRoot, fromLine + 1, toLine + 1);
+		this.onReference(reference);
+		if (close) this.finish();
+		else this.setMessage(`Added to chat: ${reference}`, "info", 3000);
 	}
 
 	private selectionRange(tab: TabState): { fromLine: number; fromColumn: number; toLine: number; toColumn: number } {
 		const anchorLine = tab.markLine ?? tab.cursorLine;
 		const anchorColumn = tab.markColumn;
 		const startFirst = anchorLine < tab.cursorLine || (anchorLine === tab.cursorLine && anchorColumn <= tab.cursorColumn);
-		return startFirst
+		const range = startFirst
 			? { fromLine: anchorLine, fromColumn: anchorColumn, toLine: tab.cursorLine, toColumn: tab.cursorColumn }
 			: { fromLine: tab.cursorLine, fromColumn: tab.cursorColumn, toLine: anchorLine, toColumn: anchorColumn };
+		if (tab.linewise) {
+			range.fromColumn = 0;
+			range.toColumn = Number.MAX_SAFE_INTEGER;
+		}
+		return range;
 	}
 
 	private selectionText(
@@ -816,6 +1128,10 @@ export class FileViewer implements Component {
 
 	handleInput(data: string): void {
 		if (!data || isKeyRelease(data) || this.disposed) return;
+		if (this.worktreePicker) {
+			this.handleWorktreePickerInput(data);
+			return;
+		}
 		if (this.picker) {
 			this.handlePickerInput(data);
 			return;
@@ -852,26 +1168,39 @@ export class FileViewer implements Component {
 		if (!tab) return;
 		const page = Math.max(1, this.currentContentHeight());
 
+		if (matchesKey(data, "escape")) {
+			// Leave the file, not the viewer: back to the list with this file selected.
+			this.showPicker(tab.doc.absPath);
+			return;
+		}
 		if (this.keybindings.matches(data, "tui.select.cancel") || data === "q") {
 			this.finish();
 			return;
 		}
-		if (matchesKey(data, "up") || data === "k") return this.scrollBy(-1);
-		if (matchesKey(data, "down") || data === "j") return this.scrollBy(1);
-		if (matchesKey(data, "pageUp") || data === "b") return this.scrollBy(-page);
-		if (matchesKey(data, "pageDown") || data === " ") return this.scrollBy(page);
-		if (matchesKey(data, "ctrl+d")) return this.scrollBy(Math.floor(page / 2));
-		if (matchesKey(data, "ctrl+u")) return this.scrollBy(-Math.floor(page / 2));
-		if (data === "g" || matchesKey(data, "home")) return this.scrollToRow(0);
-		if (data === "G" || matchesKey(data, "end")) return this.scrollToRow(Math.max(0, this.ensureLayout(tab).totalRows - page));
-		if (matchesKey(data, "left") || data === "h") {
-			if (!tab.wrapped) tab.topColumn = Math.max(0, tab.topColumn - 4);
-			return this.refresh();
+		if (data === "c") return this.jumpToChange(1);
+		if (data === "C") return this.jumpToChange(-1);
+		if (data === "d") {
+			this.diffTint = !this.diffTint;
+			this.setMessage(this.diffTint ? "Changed-line highlight on" : "Changed-line highlight off");
+			return;
 		}
-		if (matchesKey(data, "right") || data === "l") {
-			if (!tab.wrapped) tab.topColumn += 4;
-			return this.refresh();
+		const shiftMove = shiftArrowDelta(data);
+		if (shiftMove) {
+			this.startSelection(tab, false);
+			return this.moveCursor(shiftMove[0], shiftMove[1]);
 		}
+		if (this.handleCursorKey(tab, data)) return;
+		if (matchesKey(data, "pageUp") || data === "b") return this.pageBy(-page);
+		if (matchesKey(data, "pageDown") || data === " ") return this.pageBy(page);
+		if (data === "g" || matchesKey(data, "home")) return this.focusLine(0, 0);
+		if (data === "G" || matchesKey(data, "end")) return this.focusLine(tab.doc.plainLines.length - 1, 0);
+		if (data === "y") {
+			const text = tab.doc.lines[tab.cursorLine] ?? "";
+			void this.copyWithMessage(text, `Copied line ${tab.cursorLine + 1}`);
+			return;
+		}
+		if (data === "a" || data === "A") return this.addReference(tab, data === "A");
+		if (data === "V") return this.startSelection(tab, true);
 		if (data === "/" || matchesKey(data, "f3") || matchesKey(data, "ctrl+f")) {
 			this.mode = "find";
 			tab.query = "";
@@ -891,12 +1220,7 @@ export class FileViewer implements Component {
 			void this.openLinkUnderCursor();
 			return;
 		}
-		if (data === "v") {
-			this.mode = "select";
-			tab.markLine = tab.cursorLine;
-			tab.markColumn = tab.cursorColumn;
-			return this.refresh();
-		}
+		if (data === "v") return this.startSelection(tab, false);
 		if (data === "w") {
 			tab.wrapped = !tab.wrapped;
 			tab.layout = null;
@@ -909,7 +1233,11 @@ export class FileViewer implements Component {
 			return;
 		}
 		if (data === "o") {
-			void this.showPicker();
+			this.showPicker(tab.doc.absPath);
+			return;
+		}
+		if (data === "W" || matchesKey(data, "ctrl+w")) {
+			this.openWorktreePicker();
 			return;
 		}
 		if (data === "z") {
@@ -929,39 +1257,63 @@ export class FileViewer implements Component {
 		}
 	}
 
+	/** Cursor keys shared by normal and select mode. Returns true when handled. */
+	private handleCursorKey(tab: TabState, data: string): boolean {
+		const page = Math.max(1, this.currentContentHeight());
+		if (matchesKey(data, "up") || data === "k") this.moveCursor(-1, 0);
+		else if (matchesKey(data, "down") || data === "j") this.moveCursor(1, 0);
+		else if (matchesKey(data, "left") || data === "h") this.moveCursor(0, -1);
+		else if (matchesKey(data, "right") || data === "l") this.moveCursor(0, 1);
+		else if (matchesKey(data, "ctrl+d")) this.pageBy(Math.floor(page / 2));
+		else if (matchesKey(data, "ctrl+u")) this.pageBy(-Math.floor(page / 2));
+		else if (data === "0") this.moveToLineEdge(tab, false);
+		else if (data === "$") this.moveToLineEdge(tab, true);
+		else return false;
+		return true;
+	}
+
+	private moveToLineEdge(tab: TabState, end: boolean): void {
+		const layout = this.ensureLayout(tab);
+		tab.cursorColumn = end ? lineWidth(layout, tab.cursorLine) : 0;
+		tab.wantColumn = tab.cursorColumn;
+		this.ensureCursorVisible(tab);
+		this.refresh();
+	}
+
+	/** Scroll the view by `delta` rows and move the cursor with it (pager-style paging). */
+	private pageBy(delta: number): void {
+		const tab = this.activeTab();
+		if (!tab) return;
+		tab.topRow = clamp(tab.topRow + delta, 0, this.maxTopRow(tab));
+		this.moveCursor(delta, 0);
+	}
+
 	private handleSelectInput(data: string): void {
 		const tab = this.activeTab();
 		if (!tab) return;
 		const page = Math.max(1, this.currentContentHeight());
 
-		if (matchesKey(data, "escape") || data === "v") {
-			this.mode = "normal";
-			tab.markLine = null;
+		if (matchesKey(data, "escape") || (data === "v" && !tab.linewise) || (data === "V" && tab.linewise)) {
+			return this.endSelection(tab);
+		}
+		if (data === "v" || data === "V") {
+			tab.linewise = data === "V";
 			return this.refresh();
 		}
 		if (data === "y") {
 			void this.copySelection();
 			return;
 		}
-		if (matchesKey(data, "up") || data === "k") return this.moveCursor(-1, 0);
-		if (matchesKey(data, "down") || data === "j") return this.moveCursor(1, 0);
-		if (matchesKey(data, "left") || data === "h") return this.moveCursor(0, -1);
-		if (matchesKey(data, "right") || data === "l") return this.moveCursor(0, 1);
-		if (matchesKey(data, "pageUp")) return this.moveCursor(-page, 0);
-		if (matchesKey(data, "pageDown")) return this.moveCursor(page, 0);
-		if (data === "0" || matchesKey(data, "home")) {
-			tab.cursorColumn = 0;
-			tab.wantColumn = 0;
-			this.ensureCursorVisible(tab);
-			return this.refresh();
-		}
-		if (data === "$" || matchesKey(data, "end")) {
-			const layout = this.ensureLayout(tab);
-			tab.cursorColumn = lineWidth(layout, tab.cursorLine);
-			tab.wantColumn = tab.cursorColumn;
-			this.ensureCursorVisible(tab);
-			return this.refresh();
-		}
+		if (data === "a" || data === "A") return this.addReference(tab, data === "A");
+		const shiftMove = shiftArrowDelta(data);
+		if (shiftMove) return this.moveCursor(shiftMove[0], shiftMove[1]);
+		if (this.handleCursorKey(tab, data)) return;
+		if (matchesKey(data, "pageUp")) return this.pageBy(-page);
+		if (matchesKey(data, "pageDown")) return this.pageBy(page);
+		if (data === "g") return this.focusLine(0, 0);
+		if (data === "G") return this.focusLine(tab.doc.plainLines.length - 1, 0);
+		if (matchesKey(data, "home")) return this.moveToLineEdge(tab, false);
+		if (matchesKey(data, "end")) return this.moveToLineEdge(tab, true);
 		if (data === "w" || data === "b") {
 			const layout = this.ensureLayout(tab);
 			const line = layout.lines[tab.cursorLine] ?? "";
@@ -1034,13 +1386,14 @@ export class FileViewer implements Component {
 		const picker = this.picker;
 		if (!picker) return;
 
+		// esc always goes one level up: file -> list -> close. Bouncing back into the file
+		// here was confusing; the file is preselected, so enter reopens it.
 		if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) {
-			if (this.tabs.length > 0) {
-				this.picker = null;
-				this.refresh();
-			} else {
-				this.finish();
-			}
+			this.finish();
+			return;
+		}
+		if (matchesKey(data, "ctrl+w") || matchesKey(data, "shift+tab")) {
+			this.openWorktreePicker();
 			return;
 		}
 		if (matchesKey(data, "tab") || matchesKey(data, "ctrl+g")) {
@@ -1115,7 +1468,7 @@ export class FileViewer implements Component {
 		}
 		const resolved = await resolvePathToken(link.text, {
 			baseDir: dirname(tab.doc.absPath),
-			root: this.root,
+			root: tab.worktreeRoot ?? this.root,
 		});
 		if (!resolved) {
 			this.setMessage(`No file matches ${link.text}`, "error", 3200);
@@ -1130,15 +1483,197 @@ export class FileViewer implements Component {
 		await this.openPath(resolved.path, resolved.line, resolved.column);
 	}
 
-	private async showPicker(): Promise<void> {
+	private showPicker(focus?: string): void {
 		if (this.picker) return;
-		this.setMessage("Loading files...");
-		try {
-			const entries = await listProjectFiles(this.root);
-			this.openPicker({ root: this.root, entries });
-		} catch {
-			this.setMessage("Could not list project files", "error");
+		this.openPicker({ root: this.root, focus });
+	}
+
+	/** Recompute gutter markers in the background; stale results are dropped. */
+	private refreshChanges(tab: TabState, status?: LineChangeStatusHint): void {
+		const seq = (tab.changesSeq ?? 0) + 1;
+		tab.changesSeq = seq;
+		this.loadChanges(tab.doc.absPath, tab.doc.plainLines.length, status).then(
+			(changes) => {
+				if (this.disposed || seq !== tab.changesSeq || !this.tabs.includes(tab)) return;
+				if (sameChanges(tab.changes, changes)) return;
+				tab.changes = changes;
+				if (tab === this.activeTab()) this.scheduleRefresh();
+			},
+			() => {},
+		);
+	}
+
+	private jumpToChange(direction: 1 | -1): void {
+		const tab = this.activeTab();
+		const starts = tab?.changes?.starts;
+		if (!tab || !starts || starts.length === 0) {
+			this.setMessage("No git changes in this file");
+			return;
 		}
+		let target: number | undefined;
+		if (direction > 0) target = starts.find((start) => start > tab.cursorLine);
+		else for (const start of starts) if (start < tab.cursorLine) target = start;
+		if (target === undefined) {
+			this.setMessage(direction > 0 ? "No more changes below" : "No more changes above");
+			return;
+		}
+		this.focusLine(target, 0);
+	}
+
+	/** Open the switcher at once from the known list; git refreshes it in the background. */
+	private openWorktreePicker(): void {
+		if (this.worktreePicker || this.disposed) return;
+		const current = this.resolveCurrentWorktree();
+		this.message = null;
+		this.worktreePicker = {
+			worktrees: this.worktrees,
+			filtered: [...this.worktrees],
+			query: "",
+			index: current ? Math.max(0, this.worktrees.indexOf(current)) : 0,
+			top: 0,
+			loading: true,
+			touched: false,
+		};
+		this.refresh();
+		this.refreshWorktrees({ counts: true });
+	}
+
+	private closeWorktreePicker(): void {
+		this.worktreePicker = null;
+		if (this.picker || this.tabs.length > 0) this.refresh();
+		else this.finish();
+	}
+
+	private refreshWorktrees(options: { counts: boolean; force?: boolean }): void {
+		const seq = ++this.worktreeSeq;
+		this.loadWorktrees(this.root).then(
+			(list) => {
+				if (this.disposed || seq !== this.worktreeSeq) return;
+				this.applyWorktrees(list);
+				if (options.counts && this.worktreePicker) this.loadWorktreeCounts(list, options.force ?? false);
+			},
+			() => {
+				if (this.disposed || seq !== this.worktreeSeq || !this.worktreePicker) return;
+				this.worktreePicker.loading = false;
+				this.setMessage("Could not list git worktrees", "error");
+			},
+		);
+	}
+
+	private applyWorktrees(list: GitWorktree[]): void {
+		// Keep the last known counts so badges do not blink while fresh counts load.
+		const previous = new Map(this.worktrees.map((wt) => [wt.path, wt.changedCount]));
+		for (const wt of list) {
+			wt.changedCount ??= previous.get(wt.path) ?? cachedWorktreeChanges(wt.path);
+		}
+		this.worktrees = list;
+
+		if (this.picker) {
+			this.picker.worktrees = list;
+			this.picker.currentWorktree = this.resolveCurrentWorktree(list, this.picker.root);
+		}
+
+		const wp = this.worktreePicker;
+		if (wp) {
+			if (list.length === 0) {
+				this.closeWorktreePicker();
+				this.setMessage("No git worktrees found");
+				return;
+			}
+			const selectedPath = wp.touched ? wp.filtered[wp.index]?.path : this.resolveCurrentWorktree(list)?.path;
+			wp.worktrees = list;
+			wp.loading = false;
+			this.refreshWorktreePicker(false);
+			if (selectedPath) {
+				const index = wp.filtered.findIndex((wt) => wt.path === selectedPath);
+				if (index >= 0) wp.index = index;
+			}
+		}
+		this.scheduleRefresh();
+	}
+
+	/** Fill change counts progressively (throttled, cached, lock-free in countWorktreeChanges). */
+	private loadWorktreeCounts(list: readonly GitWorktree[], force: boolean): void {
+		const current = this.resolveCurrentWorktree(list);
+		const ordered = current ? [current, ...list.filter((wt) => wt !== current)] : [...list];
+		for (const wt of ordered) {
+			this.countChanges(wt.path, { force }).then(
+				(count) => {
+					if (this.disposed || count === undefined) return;
+					const target = this.worktrees.find((candidate) => candidate.path === wt.path);
+					if (!target || target.changedCount === count) return;
+					target.changedCount = count;
+					if (this.worktreePicker) this.scheduleRefresh();
+				},
+				() => {},
+			);
+		}
+	}
+
+	private refreshWorktreePicker(resetTop = true): void {
+		const wp = this.worktreePicker;
+		if (!wp) return;
+		const query = wp.query.trim();
+		wp.filtered = query
+			? fuzzyFilter(wp.worktrees, query, (wt) => `${worktreeLabel(wt)} ${basename(wt.path)}`)
+			: [...wp.worktrees];
+		wp.index = clamp(wp.index, 0, Math.max(0, wp.filtered.length - 1));
+		if (resetTop) wp.top = 0;
+	}
+
+	/** Switch synchronously: the picker for the target worktree is interactive immediately. */
+	private switchToWorktree(worktree: GitWorktree): void {
+		if (this.disposed) return;
+		this.root = worktree.path;
+		this.openPicker({ root: worktree.path });
+	}
+
+	private moveWorktreeSelection(wp: WorktreePickerState, delta: number): void {
+		wp.touched = true;
+		wp.index = clamp(wp.index + delta, 0, Math.max(0, wp.filtered.length - 1));
+		this.refresh();
+	}
+
+	private handleWorktreePickerInput(data: string): void {
+		const wp = this.worktreePicker;
+		if (!wp) return;
+		if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c") || matchesKey(data, "ctrl+w")) {
+			this.closeWorktreePicker();
+			return;
+		}
+		if (matchesKey(data, "enter")) {
+			const selected = wp.filtered[wp.index];
+			if (selected) this.switchToWorktree(selected);
+			return;
+		}
+		if (matchesKey(data, "ctrl+r")) {
+			wp.loading = true;
+			this.refreshWorktrees({ counts: true, force: true });
+			this.refresh();
+			return;
+		}
+		if (matchesKey(data, "up") || matchesKey(data, "ctrl+p")) return this.moveWorktreeSelection(wp, -1);
+		if (matchesKey(data, "down") || matchesKey(data, "ctrl+n")) return this.moveWorktreeSelection(wp, 1);
+		if (matchesKey(data, "pageUp")) return this.moveWorktreeSelection(wp, -10);
+		if (matchesKey(data, "pageDown")) return this.moveWorktreeSelection(wp, 10);
+		if (matchesKey(data, "backspace") || matchesKey(data, "delete")) {
+			wp.query = [...wp.query].slice(0, -1).join("");
+			wp.touched = true;
+			this.refreshWorktreePicker();
+			return this.refresh();
+		}
+		if (matchesKey(data, "ctrl+u")) {
+			wp.query = "";
+			this.refreshWorktreePicker();
+			return this.refresh();
+		}
+		if (data.startsWith("\u001b")) return;
+		const printable = [...data].filter((char) => char >= " " && char !== "\u007f").join("");
+		if (!printable) return;
+		wp.query += printable;
+		wp.touched = true;
+		this.refreshWorktreePicker();
+		this.refresh();
 	}
 
 	private finish(): void {
@@ -1153,13 +1688,18 @@ export class FileViewer implements Component {
 		const snapshot: ViewerSnapshot = {
 			toggleLayout: true,
 			layout: this.layout,
+			root: this.root,
+			worktrees: this.worktrees,
 			active: this.active,
 			tabs: this.tabs.map((tab) => ({
 				doc: tab.doc,
 				relPath: tab.relPath,
+				worktreeLabel: tab.worktreeLabel,
+				worktreeRoot: tab.worktreeRoot,
 				line: tab.cursorLine + 1,
 				column: tab.cursorColumn + 1,
 				wrapped: tab.wrapped,
+				changes: tab.changes,
 				scrollFraction:
 					tab.layout && tab.layout.totalRows > 0
 						? clamp(tab.topRow / tab.layout.totalRows, 0, 1)
@@ -1177,12 +1717,21 @@ export class FileViewer implements Component {
 		if (event.type === "wheel") {
 			const delta = event.wheelDelta ?? 0;
 			if (delta === 0) return undefined;
-			if (this.picker) {
+			if (this.worktreePicker) {
+				this.worktreePicker.touched = true;
+				this.worktreePicker.index = clamp(
+					this.worktreePicker.index + (delta > 0 ? WHEEL_LINES : -WHEEL_LINES),
+					0,
+					Math.max(0, this.worktreePicker.filtered.length - 1),
+				);
+				this.refresh();
+			} else if (this.picker) {
 				this.picker.index = clamp(
 					this.picker.index + (delta > 0 ? WHEEL_LINES : -WHEEL_LINES),
 					0,
 					Math.max(0, this.picker.rows.length - 1),
 				);
+				this.refresh();
 			} else if (this.mode === "help") {
 				this.helpScroll = Math.max(0, this.helpScroll + (delta > 0 ? 1 : -1));
 				this.refresh();
@@ -1192,11 +1741,12 @@ export class FileViewer implements Component {
 			return { handled: true, focus: true, render: true };
 		}
 
-		if (event.type !== "press" && event.type !== "click") return undefined;
-
 		const localX = event.x - (this.layout === "sidebar" ? 1 : 0);
 
-		if (event.y === 0 && !this.picker) {
+		if (event.type === "drag" || event.type === "release") return this.handleDrag(event, localX);
+		if (event.type !== "press" && event.type !== "click") return undefined;
+
+		if (event.y === 0 && !this.picker && !this.worktreePicker) {
 			const box = this.tabBoxes.find((candidate) => localX >= candidate.start && localX < candidate.end);
 			if (box) {
 				if (box.closeStart !== undefined && localX >= box.closeStart) {
@@ -1208,6 +1758,22 @@ export class FileViewer implements Component {
 				}
 				return { handled: true, focus: true, render: true };
 			}
+		}
+
+		if (this.worktreePicker) {
+			const row = event.y - 2;
+			if (row >= 0 && row < this.lastContentHeight) {
+				const index = this.worktreePicker.top + row;
+				const selected = this.worktreePicker.filtered[index];
+				if (selected) {
+					this.worktreePicker.index = index;
+					this.worktreePicker.touched = true;
+					if (event.type === "click") this.switchToWorktree(selected);
+					this.refresh();
+					return { handled: true, focus: true, render: true };
+				}
+			}
+			return { handled: true, focus: true, render: true };
 		}
 
 		if (this.picker) {
@@ -1225,21 +1791,76 @@ export class FileViewer implements Component {
 		}
 
 		if (this.mode === "help") return { handled: true, focus: true };
-		const row = event.y - this.lastContentTop;
 		const tab = this.activeTab();
-		if (!tab || row < 0 || row >= this.lastContentHeight) return { handled: true, focus: true };
+		const position = tab ? this.documentPosition(tab, localX, event.y, false) : undefined;
+		if (!tab || !position) return { handled: true, focus: true };
+
+		if (event.type === "click") {
+			// The press already placed the cursor; a click that ends a drag must keep the selection.
+			this.dragMoved = false;
+			return { handled: true, focus: true };
+		}
+		if (event.shift) {
+			if (this.mode !== "select") this.startSelection(tab, false);
+		} else if (this.mode === "select") {
+			this.endSelection(tab);
+		}
+		this.setCursor(tab, position);
+		this.dragAnchor = event.shift ? null : position;
+		this.dragMoved = false;
+		return { capture: true, focus: true, render: true };
+	}
+
+	private handleDrag(event: TuiMouseEvent, localX: number): TuiMouseEventResult | undefined {
+		const anchor = this.dragAnchor;
+		const tab = this.activeTab();
+		if (!anchor || !tab || this.picker || this.worktreePicker) return undefined;
+		if (event.type === "release") {
+			this.dragAnchor = null;
+			return { handled: true };
+		}
+		// Dragging past the top/bottom edge scrolls one row per event.
+		const row = event.y - this.lastContentTop;
+		if (row < 0) tab.topRow = Math.max(0, tab.topRow - 1);
+		else if (row >= this.lastContentHeight) tab.topRow = Math.min(this.maxTopRow(tab), tab.topRow + 1);
+		const position = this.documentPosition(tab, localX, event.y, true);
+		if (!position) return { handled: true };
+		if (!this.dragMoved && (position.line !== anchor.line || position.column !== anchor.column)) {
+			this.dragMoved = true;
+			this.mode = "select";
+			tab.markLine = anchor.line;
+			tab.markColumn = anchor.column;
+			tab.linewise = false;
+		}
+		this.setCursor(tab, position);
+		return { handled: true, render: true };
+	}
+
+	/** Document line/column under a mouse position; `clampRows` snaps rows outside the view to its edge. */
+	private documentPosition(
+		tab: TabState,
+		localX: number,
+		y: number,
+		clampRows: boolean,
+	): { line: number; column: number } | undefined {
+		let row = y - this.lastContentTop;
+		if (row < 0 || row >= this.lastContentHeight) {
+			if (!clampRows) return undefined;
+			row = clamp(row, 0, this.lastContentHeight - 1);
+		}
 		const layout = this.ensureLayout(tab);
-		const target = rowToLine(layout, tab.topRow + row);
+		const target = rowToLine(layout, Math.min(tab.topRow + row, Math.max(0, layout.totalRows - 1)));
 		const segment = layout.segments[target.line]?.[target.segment] ?? { start: 0, end: 0 };
-		const column = tab.wrapped
-			? segment.start + Math.max(0, localX - this.lastGutterWidth)
-			: this.lastTopColumn + Math.max(0, localX - this.lastGutterWidth);
-		tab.cursorLine = target.line;
-		tab.cursorColumn = clampColumn(layout, target.line, column);
-		tab.wantColumn = tab.cursorColumn;
-		if (this.mode === "normal") tab.markLine = null;
+		const offset = Math.max(0, localX - this.lastGutterWidth);
+		const column = tab.wrapped ? segment.start + offset : this.lastTopColumn + offset;
+		return { line: target.line, column: clampColumn(layout, target.line, column) };
+	}
+
+	private setCursor(tab: TabState, position: { line: number; column: number }): void {
+		tab.cursorLine = position.line;
+		tab.cursorColumn = position.column;
+		tab.wantColumn = position.column;
 		this.refresh();
-		return { handled: true, focus: true, render: true };
 	}
 
 	// ------------------------------------------------------------- render
@@ -1266,7 +1887,11 @@ export class FileViewer implements Component {
 		this.cachedVersion = this.version;
 		this.tabBoxes = [];
 
-		const lines = this.picker ? this.renderPicker(innerWidth, height) : this.renderDocument(innerWidth, height);
+		const lines = this.worktreePicker
+			? this.renderWorktreePicker(innerWidth, height)
+			: this.picker
+				? this.renderPicker(innerWidth, height)
+				: this.renderDocument(innerWidth, height);
 		const padded: string[] = [];
 		for (let index = 0; index < height; index++) {
 			const text = truncateToWidth(padRight(lines[index] ?? "", innerWidth), innerWidth);
@@ -1281,6 +1906,11 @@ export class FileViewer implements Component {
 		if (!tab) return [this.theme.fg("dim", "No file open")];
 		if (tab.doc.error) return [this.renderHeader(width, tab), "", this.theme.fg("error", tab.doc.error)];
 		if (this.mode === "help") return this.renderHelp(width, height);
+		if (tab.stale) {
+			// Changed on disk while hidden: refresh now that it is visible (async, repaints when done).
+			tab.stale = false;
+			void this.reloadTab(tab, true);
+		}
 
 		this.lastContentWidth = width;
 		this.lastGutterWidth = this.gutterWidthFor(tab);
@@ -1358,7 +1988,10 @@ export class FileViewer implements Component {
 		this.tabBoxes = boxes;
 		if (hiddenRight) parts.push(this.theme.fg("dim", " ›"));
 
-		const right = this.relativePath(active.doc.absPath);
+		const right =
+			this.worktrees.length > 1 && active.worktreeLabel
+				? `[${active.worktreeLabel}] ${active.relPath}`
+				: this.relativePath(active.doc.absPath);
 		const rightText = this.theme.fg("dim", ` ${right} `);
 		const header = parts.join("");
 		const remaining = width - visibleWidth(header) - visibleWidth(rightText);
@@ -1369,10 +2002,38 @@ export class FileViewer implements Component {
 		const layout = this.ensureLayout(tab);
 		const cursorRow = positionToRow(layout, tab.cursorLine, tab.cursorColumn);
 		const percent = layout.totalRows <= 1 ? 100 : Math.round((cursorRow / Math.max(1, layout.totalRows - 1)) * 100);
-		const left = ` ln ${tab.cursorLine + 1}, col ${tab.cursorColumn + 1} `;
+		const left = this.theme.fg("dim", ` ln ${tab.cursorLine + 1}, col ${tab.cursorColumn + 1} `) + this.changeSummary(tab);
 		const right = ` ${percent}% `;
 		const fill = Math.max(0, width - visibleWidth(left) - visibleWidth(right));
-		return this.theme.fg("dim", left) + this.theme.fg("borderMuted", "─".repeat(fill)) + this.theme.fg("dim", right);
+		return left + this.theme.fg("borderMuted", "─".repeat(fill)) + this.theme.fg("dim", right);
+	}
+
+	/** "+3 ~1 −2 " for the rule line; empty for clean files. */
+	private changeSummary(tab: TabState): string {
+		const changes = tab.changes;
+		if (!changes) return "";
+		const parts: string[] = [];
+		if (changes.added > 0) parts.push(this.theme.fg("toolDiffAdded", `+${changes.added}`));
+		if (changes.modified > 0) parts.push(this.theme.fg("warning", `~${changes.modified}`));
+		if (changes.deleted > 0) parts.push(this.theme.fg("toolDiffRemoved", `−${changes.deleted}`));
+		return parts.length > 0 ? `${parts.join(" ")} ` : "";
+	}
+
+	private changeKindAt(tab: TabState, line: number): LineChangeKind | undefined {
+		const changes = tab.changes;
+		if (!changes) return undefined;
+		return changes.wholeFile ? "added" : changes.lines.get(line);
+	}
+
+	/** One gutter cell: a bar for added/modified lines, a tick where lines were deleted. */
+	private gutterMarker(tab: TabState, line: number, segment: number, kind: LineChangeKind | undefined): string {
+		if (kind) return this.theme.fg(changeColor(kind), "▎");
+		const changes = tab.changes;
+		if (segment === 0 && changes) {
+			if (changes.deletions.has(line)) return this.theme.fg("toolDiffRemoved", "▁");
+			if (line === 0 && changes.deletions.has(-1)) return this.theme.fg("toolDiffRemoved", "▔");
+		}
+		return " ";
 	}
 
 	private renderFooter(width: number, tab: TabState): string {
@@ -1390,7 +2051,8 @@ export class FileViewer implements Component {
 		if (this.mode === "select") {
 			const range = this.selectionRange(tab);
 			const lines = range.toLine - range.fromLine + 1;
-			const count = lines === 1 ? `${Math.max(0, range.toColumn - range.fromColumn)} chars` : `${lines} lines`;
+			const lineCount = `${lines} ${lines === 1 ? "line" : "lines"}`;
+			const count = lines === 1 && !tab.linewise ? `${Math.max(0, range.toColumn - range.fromColumn)} chars` : lineCount;
 			const hints = this.renderHints(width, SELECT_HINTS);
 			const right = this.theme.fg("muted", ` ${count} `);
 			const gap = Math.max(1, width - visibleWidth(hints) - visibleWidth(right));
@@ -1465,7 +2127,12 @@ export class FileViewer implements Component {
 
 			const ranges: PaintRange[] = [];
 			const currentLine = line === tab.cursorLine;
+			const changeKind = this.changeKindAt(tab, line);
 
+			// Tint changed lines; skipped for brand-new files where every line would be tinted.
+			if (changeKind && this.diffTint && !tab.changes?.wholeFile) {
+				ranges.push({ start: 0, end: textWidth, ansi: this.theme.getBgAnsi("toolSuccessBg") });
+			}
 			if (currentLine) {
 				ranges.push({ start: 0, end: textWidth, ansi: this.theme.getBgAnsi("toolPendingBg") });
 			}
@@ -1489,7 +2156,7 @@ export class FileViewer implements Component {
 				}
 			}
 
-			if (this.mode === "select" && currentLine) {
+			if ((this.mode === "select" || this.mode === "normal") && currentLine) {
 				const column = tab.cursorColumn - localStart;
 				if (column >= 0 && column < textWidth) ranges.push({ start: column, end: column + 1, ansi: "\u001b[7m" });
 			}
@@ -1497,8 +2164,9 @@ export class FileViewer implements Component {
 			text = applyPaint(text, textWidth, ranges);
 
 			const number = segment === 0 ? String(line + 1).padStart(digits, " ") : " ".repeat(digits);
-			const gutterStyle = segment === 0 && currentLine ? "accent" : "dim";
-			const gutter = this.theme.fg(gutterStyle, number) + " ";
+			const gutterStyle = segment === 0 && currentLine ? "accent" : changeColor(changeKind);
+			// The marker takes the separator column, so the gutter width (and layout) is unchanged.
+			const gutter = this.theme.fg(gutterStyle, number) + this.gutterMarker(tab, line, segment, changeKind);
 			rows.push(gutter + text);
 		}
 		return rows;
@@ -1548,7 +2216,12 @@ export class FileViewer implements Component {
 			picker.filter === "changed"
 				? `${this.theme.fg("warning", this.theme.bold(changedLabel))} ${this.theme.fg("dim", allLabel)}`
 				: `${this.theme.fg("dim", changedLabel)} ${this.theme.fg("accent", this.theme.bold(allLabel))}`;
-		const headerLeft = this.theme.bg("selectedBg", this.theme.bold(" Open file ")) + this.theme.fg("dim", `  ${picker.root}`);
+		const wtBadge =
+			picker.worktrees.length > 1 && picker.currentWorktree
+				? this.theme.fg("accent", ` ⎇ ${worktreeLabel(picker.currentWorktree)}`)
+				: "";
+		const headerLeft =
+			this.theme.bg("selectedBg", this.theme.bold(" Open file ")) + wtBadge + this.theme.fg("dim", `  ${picker.root}`);
 		const headerRight = ` ${filterStatus} `;
 		const headerRightWidth = visibleWidth(headerRight);
 		const truncatedHeaderLeft = truncateToWidth(headerLeft, Math.max(1, width - headerRightWidth - 1), "…", true);
@@ -1566,7 +2239,9 @@ export class FileViewer implements Component {
 		const isSearching = picker.query.trim() !== "";
 		if (picker.rows.length === 0) {
 			let emptyText = " No files found";
-			if (isSearching) emptyText = ` No files match "${picker.query}"`;
+			if (picker.loading) {
+				emptyText = Date.now() - picker.loadingSince >= LOADING_HINT_DELAY_MS ? " Loading files…" : "";
+			} else if (isSearching) emptyText = ` No files match "${picker.query}"`;
 			else if (picker.filter === "changed") emptyText = " No changed or new files — press Tab for all files";
 			rows.push(this.theme.fg("dim", emptyText));
 		}
@@ -1610,19 +2285,22 @@ export class FileViewer implements Component {
 			rows.push(selected ? this.theme.bg("selectedBg", line) : line);
 		}
 		this.lastContentHeight = listHeight;
+		const hasWorktrees = picker.worktrees.length > 1;
 		const hints: Array<[string, string]> = isSearching
 			? [
 					["↑/↓", "move"],
 					["enter", "open"],
 					["tab", picker.filter === "changed" ? "all" : "changed"],
-					["esc", this.tabs.length > 0 ? "back" : "close"],
+					...(hasWorktrees ? ([["^w", "wt"]] as Array<[string, string]>) : []),
+					["esc", "close"],
 				]
 			: [
 					["↑/↓", "move"],
 					["←/→", "fold"],
 					["enter", "open"],
 					["tab", picker.filter === "changed" ? "all" : "changed"],
-					["esc", this.tabs.length > 0 ? "back" : "close"],
+					...(hasWorktrees ? ([["^w", "wt"]] as Array<[string, string]>) : []),
+					["esc", "close"],
 				];
 		const footer =
 			this.message && Date.now() < this.message.until
@@ -1631,6 +2309,83 @@ export class FileViewer implements Component {
 						width,
 					)
 				: this.renderHints(width, hints);
+		return [header, queryLine, ...rows.slice(0, listHeight), footer];
+	}
+
+	private renderWorktreePicker(width: number, height: number): string[] {
+		const wp = this.worktreePicker;
+		if (!wp) return [];
+		const headerLeft = this.theme.bg("selectedBg", this.theme.bold(" Worktrees ")) + this.theme.fg("dim", `  ${wp.worktrees.length} total${wp.loading ? " · refreshing…" : ""}`);
+		const header = truncateToWidth(headerLeft, width, "…", true);
+
+		const query = ` ${this.theme.fg("accent", ">")} ${wp.query}${renderFakeCursor(" ")}`;
+		const position = wp.filtered.length > 0 ? `${wp.index + 1}/${wp.filtered.length}` : "0/0";
+		const right = this.theme.fg("dim", ` ${position} `);
+		const gap = Math.max(1, width - visibleWidth(query) - visibleWidth(right));
+		const queryLine = truncateToWidth(query + " ".repeat(gap) + right, width);
+
+		const listHeight = Math.max(1, height - 3);
+		const rows: string[] = [];
+		if (wp.filtered.length === 0) {
+			const emptyText = wp.query.trim()
+				? ` No worktrees match "${wp.query}"`
+				: wp.loading
+					? " Loading worktrees…"
+					: " No git worktrees found";
+			rows.push(this.theme.fg("dim", emptyText));
+		}
+		if (wp.index < wp.top) wp.top = wp.index;
+		if (wp.index >= wp.top + listHeight) wp.top = wp.index - listHeight + 1;
+		wp.top = clamp(wp.top, 0, Math.max(0, wp.filtered.length - listHeight));
+
+		const mainPath = wp.worktrees.find((wt) => wt.isMain)?.path ?? wp.worktrees[0]?.path;
+		const currentPath = this.resolveCurrentWorktree(wp.worktrees, this.root)?.path;
+
+		for (let index = 0; index < listHeight; index++) {
+			const wt = wp.filtered[wp.top + index];
+			if (!wt) continue;
+			const selected = wp.top + index === wp.index;
+			const isCurrent = currentPath !== undefined ? wt.path === currentPath : Boolean(wt.isCurrent);
+			const cursor = selected ? "›" : " ";
+			const marker = isCurrent ? this.theme.fg("accent", "*") : " ";
+			const label = worktreeLabel(wt);
+			const styledLabel = selected
+				? this.theme.bold(label)
+				: isCurrent
+					? this.theme.fg("accent", label)
+					: label;
+			const tags = `${wt.isMain ? " [main]" : ""}${wt.locked ? " [locked]" : ""}`;
+			const pathText = formatWorktreePath(wt.path, mainPath);
+			const left = ` ${cursor} ${marker} ${styledLabel}${tags ? this.theme.fg("dim", tags) : ""}  ${this.theme.fg("dim", pathText)}`;
+
+			let badge = "";
+			if (wt.changedCount !== undefined) {
+				badge =
+					wt.changedCount > 0
+						? this.theme.fg("warning", `● ${wt.changedCount}`)
+						: this.theme.fg("dim", "clean");
+			}
+			const rightBadge = badge ? ` ${badge} ` : "";
+			const rightWidth = visibleWidth(rightBadge);
+			const leftMax = Math.max(1, width - rightWidth);
+			const leftPart = truncateToWidth(left, leftMax, "…", true);
+			const fill = Math.max(0, width - visibleWidth(leftPart) - rightWidth);
+			const line = leftPart + (rightBadge ? " ".repeat(fill) + rightBadge : "");
+			rows.push(selected ? this.theme.bg("selectedBg", line) : line);
+		}
+		this.lastContentHeight = listHeight;
+		const footer =
+			this.message && Date.now() < this.message.until
+				? truncateToWidth(
+						` ${this.theme.fg(this.message.kind === "error" ? "error" : "accent", this.message.text)}`,
+						width,
+					)
+				: this.renderHints(width, [
+						["↑/↓", "move"],
+						["enter", "switch"],
+						["^r", "refresh"],
+						["esc", "back"],
+					]);
 		return [header, queryLine, ...rows.slice(0, listHeight), footer];
 	}
 

@@ -130,7 +130,9 @@ async function getGitStatus(root: string): Promise<ParsedGitStatus | undefined> 
 				timeout: 5000,
 				encoding: "utf8",
 			}),
-			execFileAsync("git", ["status", "--porcelain=v1", "-z", "-uall"], {
+			// --no-optional-locks: never take index.lock, so agents committing in this
+			// worktree cannot collide with the viewer's read-only status call.
+			execFileAsync("git", ["--no-optional-locks", "status", "--porcelain=v1", "-z", "-uall"], {
 				cwd: root,
 				timeout: 8000,
 				maxBuffer: 16 * 1024 * 1024,
