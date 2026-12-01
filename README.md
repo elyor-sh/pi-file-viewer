@@ -76,8 +76,9 @@ rather than reflowed to the remaining width. `z` or `q` returns to the chat.
   `#Lline`.
 - **Range selection** with `v`, then `y` copies through Pi's clipboard integration.
 - **Live reload** via directory watching (atomic saves included); the footer reports edits.
-- **Fuzzy picker** using `git ls-files` (tracked, untracked and `.gitignore` aware), with a
-  bounded directory walk when the project is not a git repository.
+- **Folder-tree & fuzzy picker** using `git ls-files` and current `git status` markers
+  (`M`, `A`, `?`, `R`, `U` on files and `●` on folders), with a `Changed` / `All` filter
+  and a bounded directory walk fallback outside git repositories.
 - **Mouse support in fullscreen mode**: wheel scrolls, clicks select a tab or a line.
 
 ## Keys
@@ -108,8 +109,10 @@ start/end, `w`/`b` move by word, `y` copies, `esc` cancels.
 Search prompt: type to filter, `enter` / `shift+enter` next/previous match, `up`/`down`
 move between matches, `ctrl+u` clears, `esc` closes the prompt (matches stay highlighted).
 
-Picker: type to fuzzy-filter, `up`/`down` (or `ctrl+p`/`ctrl+n`) move, `PgUp`/`PgDn` jump,
-`enter` opens, `esc` goes back.
+Picker: navigate the folder tree with `up`/`down` (or `ctrl+p`/`ctrl+n`), `left`/`right`
+to collapse/expand folders, `Tab` (or `ctrl+g`) to toggle `Changed` / `All` files,
+`PgUp`/`PgDn` to jump, `enter` to toggle a folder or open a file, `esc` to go back.
+Type to switch to flat fuzzy filtering; clear the query to return to the tree.
 
 ## Configuration
 
@@ -134,7 +137,8 @@ Files containing NUL bytes are reported as binary and are not opened. Lines wide
   in O(log n). Highlighted ANSI text is sliced with `sliceByColumn`, so plain and styled
   text always share columns.
 - `src/search.ts` reports matches in display columns, `src/links.ts` detects and resolves
-  paths, `src/files.ts` lists project files, `src/document.ts` loads and normalizes files.
+  paths, `src/files.ts` lists project files with current git status, `src/tree.ts` builds
+  and flattens the collapsible folder tree, `src/document.ts` loads and normalizes files.
 - `src/viewer.ts` is the component: state, input handling, painting and the tab strip. It
   caches rendered lines per `(width, height, version)` and re-highlights lazily after theme
   changes. Only the visible rows are painted.
