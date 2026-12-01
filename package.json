@@ -10,7 +10,10 @@
     "tui",
     "terminal",
     "code-viewer",
-    "syntax-highlighting"
+    "syntax-highlighting",
+    "pi-git-status",
+    "pi-file-git-status",
+    "pi-file-manager"
   ],
   "license": "MIT",
   "type": "module",

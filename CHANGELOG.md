@@ -24,6 +24,7 @@
   shown again, and every git call uses `--no-optional-locks` so agents working in the same
   worktree never hit `index.lock` errors.
 - Fix the viewer stealing keystrokes typed right after opening the file list.
+- Add the npm keywords `pi-git-status`, `pi-file-git-status` and `pi-file-manager`.
 
 ## [0.3.1]
 
