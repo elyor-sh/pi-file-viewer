@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.4.0]
+
+- Add a git worktree switcher for people who run several agents in separate worktrees:
+  `ctrl+w` / `shift+tab` in the picker, `W` / `ctrl+w` in the reader, and
+  `/view --wt <branch|name>` with autocompletion. It lists every worktree with its branch,
+  a compact path and the number of uncommitted changes; open tabs from other worktrees stay
+  open and are labelled by worktree.
+- Add a git change gutter: green / yellow bars for added / modified lines, a red tick for
+  deleted lines, `+added ~modified −deleted` counts, a tint on changed lines (`d` toggles it)
+  and `c` / `C` to jump between changes.
+- Add a real cursor: arrow keys and `hjkl` move it (also in files that fit on screen), `0` /
+  `$` go to the line start / end. Select with `v`, `V` (whole lines), `shift`+arrows or by
+  dragging the mouse in fullscreen; `y` copies the selection or, without one, the current line.
+- Add `a` / `A` to put a `path#L42-L65` reference for the selection (or current line) into
+  Pi's chat input; `A` also closes the viewer.
+- Change `esc`: it now goes one level up (file → file list → close) instead of closing the
+  whole viewer, and the file list preselects the file you came from. `q` / `ctrl+c` still
+  close the viewer, and closing the last tab returns to the file list.
+- Make everything responsive: the viewer, file list and worktree switcher open immediately
+  and fill in while git runs in the background; stale results are dropped, per-worktree
+  change counts load progressively with a throttle and cache, hidden tabs reload only when
+  shown again, and every git call uses `--no-optional-locks` so agents working in the same
+  worktree never hit `index.lock` errors.
+- Fix the viewer stealing keystrokes typed right after opening the file list.
+
 ## [0.3.1]
 
 - Document the folder-tree picker, git status badges, and `Changed` / `All` filter in
