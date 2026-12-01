@@ -22,7 +22,15 @@ import {
 } from "@earendil-works/pi-tui";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { loadDocument, type DocumentData } from "./document.ts";
-import { listProjectFiles, type FileEntry } from "./files.ts";
+import { listProjectFiles, type FileEntry, type GitFileStatus } from "./files.ts";
+import {
+	buildFileTree,
+	collectChangedDirs,
+	filterChangedTree,
+	flattenTree,
+	type TreeDirNode,
+	type VisibleTreeRow,
+} from "./tree.ts";
 import {
 	buildLayout,
 	clampColumn,
@@ -107,10 +115,18 @@ interface TabState {
 	watchTimer?: NodeJS.Timeout;
 }
 
+type PickerFilter = "changed" | "all";
+
 interface PickerState {
 	root: string;
 	entries: FileEntry[];
-	filtered: FileEntry[];
+	changedEntries: FileEntry[];
+	allTree: TreeDirNode;
+	changedTree: TreeDirNode;
+	filter: PickerFilter;
+	expandedAll: Set<string>;
+	expandedChanged: Set<string>;
+	rows: VisibleTreeRow[];
 	query: string;
 	index: number;
 	top: number;
@@ -520,33 +536,131 @@ export class FileViewer implements Component {
 		this.mode = "normal";
 		this.message = null;
 		this.lastContentHeight = Math.max(1, this.tui.terminal.rows - 3);
+		const changedEntries = init.entries.filter((entry) => entry.gitStatus !== undefined);
+		const allTree = buildFileTree(init.entries);
+		const changedTree = filterChangedTree(allTree);
+		const filter: PickerFilter = changedEntries.length > 0 ? "changed" : "all";
 		this.picker = {
 			root: init.root,
 			entries: init.entries,
-			filtered: init.entries.slice(0, 500),
+			changedEntries,
+			allTree,
+			changedTree,
+			filter,
+			expandedAll: new Set<string>(),
+			expandedChanged: collectChangedDirs(changedTree),
+			rows: [],
 			query: init.query ?? "",
 			index: 0,
 			top: 0,
 		};
-		if (this.picker.query) this.refreshPicker();
+		this.refreshPicker(true);
 		this.refresh();
 	}
 
-	private refreshPicker(): void {
+	private pickerExpandedSet(picker: PickerState): Set<string> {
+		return picker.filter === "changed" ? picker.expandedChanged : picker.expandedAll;
+	}
+
+	private refreshPicker(resetTop = true): void {
 		const picker = this.picker;
 		if (!picker) return;
 		const query = picker.query.trim();
-		const pool = query ? fuzzyFilter(picker.entries, query, (entry) => entry.relPath) : picker.entries;
-		picker.filtered = pool.slice(0, 500);
-		picker.index = clamp(picker.index, 0, Math.max(0, picker.filtered.length - 1));
-		picker.top = 0;
+		if (query) {
+			const pool = picker.filter === "changed" ? picker.changedEntries : picker.entries;
+			picker.rows = fuzzyFilter(pool, query, (entry) => entry.relPath)
+				.slice(0, 500)
+				.map((entry) => ({
+					kind: "file" as const,
+					depth: 0,
+					name: basename(entry.relPath) || entry.relPath,
+					relPath: entry.relPath,
+					parentRelPath: "",
+					entry,
+					gitStatus: entry.gitStatus,
+				}));
+		} else {
+			const tree = picker.filter === "changed" ? picker.changedTree : picker.allTree;
+			picker.rows = flattenTree(tree, this.pickerExpandedSet(picker));
+		}
+		picker.index = clamp(picker.index, 0, Math.max(0, picker.rows.length - 1));
+		if (resetTop) picker.top = 0;
 	}
 
-	private async openSelectedPickerEntry(): Promise<void> {
+	private togglePickerFilter(): void {
 		const picker = this.picker;
-		const entry = picker?.filtered[picker.index];
-		if (!entry) return;
-		await this.openPath(entry.absPath);
+		if (!picker) return;
+		const currentRelPath = picker.rows[picker.index]?.relPath;
+		picker.filter = picker.filter === "changed" ? "all" : "changed";
+		this.refreshPicker(true);
+		if (currentRelPath) {
+			const matchIndex = picker.rows.findIndex((row) => row.relPath === currentRelPath);
+			if (matchIndex >= 0) picker.index = matchIndex;
+		}
+		this.refresh();
+	}
+
+	private expandOrDescendPicker(): void {
+		const picker = this.picker;
+		if (!picker || picker.query.trim() !== "") return;
+		const row = picker.rows[picker.index];
+		if (!row || row.kind !== "dir") return;
+		const expanded = this.pickerExpandedSet(picker);
+		if (!row.isExpanded) {
+			expanded.add(row.relPath);
+			this.refreshPicker(false);
+			const idx = picker.rows.findIndex((candidate) => candidate.kind === "dir" && candidate.relPath === row.relPath);
+			if (idx >= 0) picker.index = idx;
+			this.refresh();
+			return;
+		}
+		const next = picker.rows[picker.index + 1];
+		if (next && next.parentRelPath === row.relPath) {
+			picker.index += 1;
+			this.refresh();
+		}
+	}
+
+	private collapseOrAscendPicker(): void {
+		const picker = this.picker;
+		if (!picker || picker.query.trim() !== "") return;
+		const row = picker.rows[picker.index];
+		if (!row) return;
+		const expanded = this.pickerExpandedSet(picker);
+		if (row.kind === "dir" && row.isExpanded) {
+			expanded.delete(row.relPath);
+			this.refreshPicker(false);
+			const idx = picker.rows.findIndex((candidate) => candidate.kind === "dir" && candidate.relPath === row.relPath);
+			if (idx >= 0) picker.index = idx;
+			this.refresh();
+			return;
+		}
+		if (row.parentRelPath !== "") {
+			const parentIndex = picker.rows.findIndex(
+				(candidate) => candidate.kind === "dir" && candidate.relPath === row.parentRelPath,
+			);
+			if (parentIndex >= 0) {
+				picker.index = parentIndex;
+				this.refresh();
+			}
+		}
+	}
+
+	private async activateSelectedPickerRow(): Promise<void> {
+		const picker = this.picker;
+		const row = picker?.rows[picker.index];
+		if (!picker || !row) return;
+		if (row.kind === "dir") {
+			const expanded = this.pickerExpandedSet(picker);
+			if (expanded.has(row.relPath)) expanded.delete(row.relPath);
+			else expanded.add(row.relPath);
+			this.refreshPicker(false);
+			const idx = picker.rows.findIndex((candidate) => candidate.kind === "dir" && candidate.relPath === row.relPath);
+			if (idx >= 0) picker.index = idx;
+			this.refresh();
+			return;
+		}
+		if (row.entry) await this.openPath(row.entry.absPath);
 	}
 
 	private async closeTab(index: number): Promise<void> {
@@ -929,24 +1043,36 @@ export class FileViewer implements Component {
 			}
 			return;
 		}
+		if (matchesKey(data, "tab") || matchesKey(data, "ctrl+g")) {
+			this.togglePickerFilter();
+			return;
+		}
 		if (matchesKey(data, "enter")) {
-			void this.openSelectedPickerEntry();
+			void this.activateSelectedPickerRow();
+			return;
+		}
+		if (matchesKey(data, "right")) {
+			this.expandOrDescendPicker();
+			return;
+		}
+		if (matchesKey(data, "left")) {
+			this.collapseOrAscendPicker();
 			return;
 		}
 		if (matchesKey(data, "up") || matchesKey(data, "ctrl+p")) {
-			picker.index = clamp(picker.index - 1, 0, Math.max(0, picker.filtered.length - 1));
+			picker.index = clamp(picker.index - 1, 0, Math.max(0, picker.rows.length - 1));
 			return this.refresh();
 		}
 		if (matchesKey(data, "down") || matchesKey(data, "ctrl+n")) {
-			picker.index = clamp(picker.index + 1, 0, Math.max(0, picker.filtered.length - 1));
+			picker.index = clamp(picker.index + 1, 0, Math.max(0, picker.rows.length - 1));
 			return this.refresh();
 		}
 		if (matchesKey(data, "pageUp")) {
-			picker.index = clamp(picker.index - 10, 0, Math.max(0, picker.filtered.length - 1));
+			picker.index = clamp(picker.index - 10, 0, Math.max(0, picker.rows.length - 1));
 			return this.refresh();
 		}
 		if (matchesKey(data, "pageDown")) {
-			picker.index = clamp(picker.index + 10, 0, Math.max(0, picker.filtered.length - 1));
+			picker.index = clamp(picker.index + 10, 0, Math.max(0, picker.rows.length - 1));
 			return this.refresh();
 		}
 		if (matchesKey(data, "backspace") || matchesKey(data, "delete")) {
@@ -1055,7 +1181,7 @@ export class FileViewer implements Component {
 				this.picker.index = clamp(
 					this.picker.index + (delta > 0 ? WHEEL_LINES : -WHEEL_LINES),
 					0,
-					Math.max(0, this.picker.filtered.length - 1),
+					Math.max(0, this.picker.rows.length - 1),
 				);
 			} else if (this.mode === "help") {
 				this.helpScroll = Math.max(0, this.helpScroll + (delta > 0 ? 1 : -1));
@@ -1088,9 +1214,9 @@ export class FileViewer implements Component {
 			const row = event.y - 2;
 			if (row >= 0 && row < this.lastContentHeight) {
 				const index = this.picker.top + row;
-				if (index < this.picker.filtered.length) {
+				if (index < this.picker.rows.length) {
 					this.picker.index = index;
-					if (event.type === "click") void this.openSelectedPickerEntry();
+					if (event.type === "click") void this.activateSelectedPickerRow();
 					this.refresh();
 					return { handled: true, focus: true, render: true };
 				}
@@ -1398,50 +1524,113 @@ export class FileViewer implements Component {
 		return [header, ...content, footer];
 	}
 
+	private renderGitBadge(status: GitFileStatus | undefined): string {
+		if (!status) return "";
+		switch (status) {
+			case "M":
+				return this.theme.fg("warning", "M");
+			case "A":
+			case "?":
+				return this.theme.fg("success", status);
+			case "R":
+				return this.theme.fg("accent", "R");
+			case "U":
+				return this.theme.fg("error", "U");
+		}
+	}
+
 	private renderPicker(width: number, height: number): string[] {
 		const picker = this.picker;
 		if (!picker) return [];
-		const header =
-			this.theme.bg("selectedBg", this.theme.bold(" Open file ")) +
-			this.theme.fg("dim", `  ${picker.root}`);
+		const changedLabel = `Changed:${picker.changedEntries.length}`;
+		const allLabel = `All:${picker.entries.length}`;
+		const filterStatus =
+			picker.filter === "changed"
+				? `${this.theme.fg("warning", this.theme.bold(changedLabel))} ${this.theme.fg("dim", allLabel)}`
+				: `${this.theme.fg("dim", changedLabel)} ${this.theme.fg("accent", this.theme.bold(allLabel))}`;
+		const headerLeft = this.theme.bg("selectedBg", this.theme.bold(" Open file ")) + this.theme.fg("dim", `  ${picker.root}`);
+		const headerRight = ` ${filterStatus} `;
+		const headerRightWidth = visibleWidth(headerRight);
+		const truncatedHeaderLeft = truncateToWidth(headerLeft, Math.max(1, width - headerRightWidth - 1), "…", true);
+		const headerGap = Math.max(1, width - visibleWidth(truncatedHeaderLeft) - headerRightWidth);
+		const header = truncateToWidth(truncatedHeaderLeft + " ".repeat(headerGap) + headerRight, width);
+
 		const query = ` ${this.theme.fg("accent", ">")} ${picker.query}${renderFakeCursor(" ")}`;
-		const position = picker.filtered.length > 0 ? `${picker.index + 1}/${picker.filtered.length}` : "0/0";
+		const position = picker.rows.length > 0 ? `${picker.index + 1}/${picker.rows.length}` : "0/0";
 		const right = this.theme.fg("dim", ` ${position} `);
 		const gap = Math.max(1, width - visibleWidth(query) - visibleWidth(right));
 		const queryLine = truncateToWidth(query + " ".repeat(gap) + right, width);
 
 		const listHeight = Math.max(1, height - 3);
 		const rows: string[] = [];
-		if (picker.filtered.length === 0) {
-			rows.push(this.theme.fg("dim", ` No files match "${picker.query}"`));
+		const isSearching = picker.query.trim() !== "";
+		if (picker.rows.length === 0) {
+			let emptyText = " No files found";
+			if (isSearching) emptyText = ` No files match "${picker.query}"`;
+			else if (picker.filter === "changed") emptyText = " No changed or new files — press Tab for all files";
+			rows.push(this.theme.fg("dim", emptyText));
 		}
 		if (picker.index < picker.top) picker.top = picker.index;
 		if (picker.index >= picker.top + listHeight) picker.top = picker.index - listHeight + 1;
-		picker.top = clamp(picker.top, 0, Math.max(0, picker.filtered.length - listHeight));
+		picker.top = clamp(picker.top, 0, Math.max(0, picker.rows.length - listHeight));
 
 		for (let index = 0; index < listHeight; index++) {
-			const entry = picker.filtered[picker.top + index];
-			if (!entry) continue;
+			const row = picker.rows[picker.top + index];
+			if (!row) continue;
 			const selected = picker.top + index === picker.index;
-			const slash = entry.relPath.lastIndexOf("/");
-			const directory = slash >= 0 ? entry.relPath.slice(0, slash + 1) : "";
-			const name = slash >= 0 ? entry.relPath.slice(slash + 1) : entry.relPath;
-			let line = ` ${selected ? "›" : " "} ${this.theme.fg("dim", directory)}${selected ? this.theme.bold(name) : name}`;
-			line = truncateToWidth(line, width, "…", true);
+			const cursor = selected ? "›" : " ";
+			let left: string;
+			let badge = "";
+
+			if (isSearching) {
+				const slash = row.relPath.lastIndexOf("/");
+				const directory = slash >= 0 ? row.relPath.slice(0, slash + 1) : "";
+				const name = slash >= 0 ? row.relPath.slice(slash + 1) : row.relPath;
+				left = ` ${cursor} ${this.theme.fg("dim", directory)}${selected ? this.theme.bold(name) : name}`;
+				badge = this.renderGitBadge(row.gitStatus);
+			} else if (row.kind === "dir") {
+				const indent = "  ".repeat(row.depth);
+				const arrow = row.isExpanded ? "▾" : "▸";
+				const dirLabel = `${row.name}/`;
+				const styledLabel = selected ? this.theme.bold(this.theme.fg("accent", dirLabel)) : this.theme.fg("muted", dirLabel);
+				left = ` ${cursor} ${indent}${this.theme.fg("dim", arrow)} ${styledLabel}`;
+				badge = row.hasChanges ? this.theme.fg("warning", "●") : "";
+			} else {
+				const indent = "  ".repeat(row.depth);
+				left = ` ${cursor} ${indent}  ${selected ? this.theme.bold(row.name) : row.name}`;
+				badge = this.renderGitBadge(row.gitStatus);
+			}
+
+			const rightBadge = badge ? ` ${badge} ` : "";
+			const rightWidth = visibleWidth(rightBadge);
+			const leftMax = Math.max(1, width - rightWidth);
+			const leftPart = truncateToWidth(left, leftMax, "…", true);
+			const fill = Math.max(0, width - visibleWidth(leftPart) - rightWidth);
+			const line = leftPart + (rightBadge ? " ".repeat(fill) + rightBadge : "");
 			rows.push(selected ? this.theme.bg("selectedBg", line) : line);
 		}
 		this.lastContentHeight = listHeight;
+		const hints: Array<[string, string]> = isSearching
+			? [
+					["↑/↓", "move"],
+					["enter", "open"],
+					["tab", picker.filter === "changed" ? "all" : "changed"],
+					["esc", this.tabs.length > 0 ? "back" : "close"],
+				]
+			: [
+					["↑/↓", "move"],
+					["←/→", "fold"],
+					["enter", "open"],
+					["tab", picker.filter === "changed" ? "all" : "changed"],
+					["esc", this.tabs.length > 0 ? "back" : "close"],
+				];
 		const footer =
 			this.message && Date.now() < this.message.until
 				? truncateToWidth(
 						` ${this.theme.fg(this.message.kind === "error" ? "error" : "accent", this.message.text)}`,
 						width,
 					)
-				: this.renderHints(width, [
-						["↑/↓", "move"],
-						["enter", "open"],
-						["esc", this.tabs.length > 0 ? "back" : "close"],
-					]);
+				: this.renderHints(width, hints);
 		return [header, queryLine, ...rows.slice(0, listHeight), footer];
 	}
 
