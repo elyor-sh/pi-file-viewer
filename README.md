@@ -3,9 +3,13 @@
 [![CI](https://github.com/elyor-sh/pi-file-viewer/actions/workflows/ci.yml/badge.svg)](https://github.com/elyor-sh/pi-file-viewer/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-A terminal file viewer for [Pi](https://pi.dev): a syntax-highlighted reader that opens as a
-right-hand sidebar panel, with tabs, search, link following, range selection and live
-reloads. It brings the Codex CLI sidebar reader experience to Pi extensions.
+Browse your project, review Git changes, and reference exact lines without leaving
+[Pi](https://pi.dev). Open the viewer in a sidebar next to the chat or go fullscreen.
+
+Find files with a fuzzy picker and a `Changed` filter, jump between changed lines, and
+switch Git worktrees without losing open tabs. Search syntax-highlighted code, follow file
+paths, and add selected lines to the chat input as references like `src/app.ts#L42-L48`.
+Open files reload when they change on disk.
 
 [![pi-file-viewer demo: browse files, review Git changes across worktrees, and attach a line range to Pi chat](docs/demo.webp)](docs/demo.mp4?raw=true)
 
