@@ -7,7 +7,9 @@ A terminal file viewer for [Pi](https://pi.dev): a syntax-highlighted reader tha
 right-hand sidebar panel, with tabs, search, link following, range selection and live
 reloads. It brings the Codex CLI sidebar reader experience to Pi extensions.
 
-![pi-file-viewer: a right-hand sidebar file viewer next to the chat](https://raw.githubusercontent.com/elyor-sh/pi-file-viewer/main/docs/preview.png)
+[![pi-file-viewer demo: browse files, review Git changes across worktrees, and attach a line range to Pi chat](docs/demo.webp)](docs/demo.mp4?raw=true)
+
+[Open or download the MP4](docs/demo.mp4?raw=true)
 
 Status: early (0.4.x). The UI and keybindings may still change between minor releases.
 
@@ -183,7 +185,6 @@ Files containing NUL bytes are reported as binary and are not opened. Lines wide
 - No image previews and no side-by-side diff view (both exist in the Codex reader).
 - Markdown is displayed as line-numbered source, not rendered prose.
 - URLs are reported in the status line rather than opened in a browser.
-- Selection is keyboard driven; drag-selection is not implemented.
 
 ## Contributing
 
