@@ -11,11 +11,12 @@ switch Git worktrees without losing open tabs. Search syntax-highlighted code, f
 paths, and add selected lines to the chat input as references like `src/app.ts#L42-L48`.
 Open files reload when they change on disk.
 
-[![pi-file-viewer demo: browse files, review Git changes across worktrees, and attach a line range to Pi chat](docs/demo.webp)](docs/demo.mp4?raw=true)
+[![pi-file-viewer demo: browse files, review Git changes across worktrees, and attach a line range to Pi chat][demo-animation]][demo-video]
 
-[Open or download the MP4](docs/demo.mp4?raw=true)
+[Open or download the MP4][demo-video]
 
-Status: early (0.4.x). The UI and keybindings may still change between minor releases.
+[demo-animation]: https://raw.githubusercontent.com/elyor-sh/pi-file-viewer/main/docs/demo.webp
+[demo-video]: https://github.com/elyor-sh/pi-file-viewer/blob/main/docs/demo.mp4?raw=true
 
 ## Requirements
 
@@ -29,7 +30,7 @@ Pi 1.7.0 or newer (the extension uses the exported `highlightCode()` and
 pi install npm:pi-file-viewer
 
 # from GitHub, pinned to a release
-pi install git:github.com/elyor-sh/pi-file-viewer@v0.4.0
+pi install git:github.com/elyor-sh/pi-file-viewer@v0.4.1
 
 # from a local checkout
 pi install ./pi-file-viewer

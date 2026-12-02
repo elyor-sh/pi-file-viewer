@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.4.1]
+
+- Replace the README screenshot with an animated walkthrough and downloadable MP4.
+- Update the quick overview to highlight file browsing, Git review, worktrees, and chat references.
+- No runtime changes.
+
 ## [0.4.0]
 
 - Add a git worktree switcher for people who run several agents in separate worktrees:
